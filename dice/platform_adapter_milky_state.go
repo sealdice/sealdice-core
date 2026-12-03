@@ -169,10 +169,10 @@ func (pa *PlatformAdapterMilky) isCurrentMilkyProcess(generation uint64) bool {
 	return generation == pa.processGeneration
 }
 
-func (pa *PlatformAdapterMilky) milkyProcessLoginState(generation uint64) (MilkyLoginState, bool) {
+func (pa *PlatformAdapterMilky) milkyProcessOutputState(generation uint64) (MilkyLoginState, EndpointState, bool) {
 	pa.lifecycleMu.Lock()
 	defer pa.lifecycleMu.Unlock()
-	return pa.BuiltInLoginState, generation == pa.processGeneration
+	return pa.BuiltInLoginState, pa.EndPoint.State, generation == pa.processGeneration
 }
 
 func (pa *PlatformAdapterMilky) setMilkyProcessLoginState(generation uint64, state MilkyLoginState) bool {
