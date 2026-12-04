@@ -157,6 +157,7 @@ func (pa *PlatformAdapterMilky) beginMilkyProcess() (uint64, chan struct{}) {
 	pa.processGeneration++
 	done := make(chan struct{})
 	pa.processDone = done
+	pa.processQRCodeExpired = false
 	pa.BuiltInLoginState = MilkyLoginStateInit
 	pa.EndPoint.State = StateConnecting
 	pa.EndPoint.Enable = true
@@ -172,16 +173,29 @@ func (pa *PlatformAdapterMilky) isCurrentMilkyProcess(generation uint64) bool {
 func (pa *PlatformAdapterMilky) milkyProcessOutputState(generation uint64) (MilkyLoginState, EndpointState, bool) {
 	pa.lifecycleMu.Lock()
 	defer pa.lifecycleMu.Unlock()
-	return pa.BuiltInLoginState, pa.EndPoint.State, generation == pa.processGeneration
+	active := generation == pa.processGeneration && !pa.processQRCodeExpired
+	return pa.BuiltInLoginState, pa.EndPoint.State, active
 }
 
 func (pa *PlatformAdapterMilky) setMilkyProcessLoginState(generation uint64, state MilkyLoginState) bool {
 	pa.lifecycleMu.Lock()
 	defer pa.lifecycleMu.Unlock()
-	if generation != pa.processGeneration {
+	if generation != pa.processGeneration || pa.BuiltInLoginState >= MilkyLoginStateConnecting {
 		return false
 	}
 	pa.BuiltInLoginState = state
+	return true
+}
+
+func (pa *PlatformAdapterMilky) expireMilkyProcessQRCode(generation uint64) bool {
+	pa.lifecycleMu.Lock()
+	defer pa.lifecycleMu.Unlock()
+	if generation != pa.processGeneration || pa.BuiltInLoginState >= MilkyLoginStateConnecting {
+		return false
+	}
+	pa.processQRCodeExpired = true
+	pa.BuiltInLoginState = MilkyLoginStateFailed
+	pa.EndPoint.State = StateConnectionFailed
 	return true
 }
 

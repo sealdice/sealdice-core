@@ -2,7 +2,6 @@ package dice
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -310,15 +309,28 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 		log.Errorf("写入 Milky 配置文件失败: %s", err)
 		return
 	}
+	pa.lifecycleMu.Lock()
 	pa.WsGateway = wsGateway
 	pa.RestGateway = restGateway
 	pa.Token = accessToken
+	pa.lifecycleMu.Unlock()
 	command := fmt.Sprintf(`"%s"`, milkyExePath)
 	p := procs.NewProcess(command)
 	p.Dir = workDir
 	p.Env = []string{
 		fmt.Sprintf("APP_LAUNCHER_SIG=%s", BuildSignature(uint64(uin))),
 	}
+	builtInMode := pa.BuiltInMode
+	var qrcodeSignal, onlineSignal string
+	switch builtInMode {
+	case "lagrangeV2":
+		qrcodeSignal = "Fetch QrCode Success"
+		onlineSignal = "successfully logged in"
+	case "yogurt":
+		qrcodeSignal = "二维码文件已保存"
+		onlineSignal = "已上线"
+	}
+
 	chQrCode := make(chan int, 1)
 	// Process output can arrive before Start returns. Callback-driven cleanup
 	// must wait until the process is registered on the adapter.
@@ -326,29 +338,14 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	qrSignalCalled := atomic.Bool{}
 	qrExpired := atomic.Bool{}
 	p.OutputHandler = func(line string, _type string) string {
-		if qrExpired.Load() {
-			return ""
-		}
-		loginState, epState, current := pa.milkyProcessOutputState(generation)
-		if !current || qrExpired.Load() {
+		loginState, epState, active := pa.milkyProcessOutputState(generation)
+		if !active {
 			return ""
 		}
 		// 登录中
 		if loginState < MilkyLoginStateConnecting {
-			var qrcodeSignal string
-			var onlineSignal string
-			switch pa.BuiltInMode {
-			case "lagrangeV2":
-				qrcodeSignal = "Fetch QrCode Success"
-				onlineSignal = "successfully logged in"
-			case "yogurt":
-				qrcodeSignal = "二维码文件已保存"
-				onlineSignal = "已上线"
-			}
-
 			// 读取二维码
-			if qrcodeSignal != "" && strings.Contains(line, qrcodeSignal) && !qrSignalCalled.Load() {
-				qrSignalCalled.Store(true)
+			if qrcodeSignal != "" && strings.Contains(line, qrcodeSignal) && qrSignalCalled.CompareAndSwap(false, true) {
 				chQrCode <- 1
 			}
 
@@ -366,29 +363,23 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 				go doServe()
 			}
 
-			if isMilkyQRCodeExpiredLine(pa.BuiltInMode, line) {
-				if !qrExpired.CompareAndSwap(false, true) {
+			if isMilkyQRCodeExpiredLine(builtInMode, line) {
+				if !pa.expireMilkyProcessQRCode(generation) {
 					return ""
 				}
+				qrExpired.Store(true)
 				// 二维码过期，登录失败，杀掉进程
-				if !pa.failMilkyProcessStart(generation) {
-					return ""
-				}
 				log.Infof("Milky 二维码过期，登录失败，账号：%s", ep.UserID)
 				d.MarkModified()
 				d.Save(false)
 				<-processRegistered
 				// 仅停止产生过期通知的进程；旧回调不能清理后来启动的进程。
 				// 由启动协程回收进程并保留 StateConnectionFailed。
-				if stopErr := p.Stop(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
+				if stopErr := p.Stop(); stopErr != nil {
 					log.Errorf("停止二维码过期的 Milky 进程失败: %v", stopErr)
 				}
 				return ""
 			}
-		}
-
-		if qrExpired.Load() {
-			return ""
 		}
 
 		trimmed := strings.TrimSpace(line)
