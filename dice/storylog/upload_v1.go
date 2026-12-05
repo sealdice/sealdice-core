@@ -49,7 +49,7 @@ func uploadV1(env UploadEnv) (string, string, error) {
 		)
 	}
 
-	lines, err := service.LogGetAllLines(env.Db, env.GroupID, env.LogName)
+	lines, err := GetAllLines(env.Db, env.GroupID, env.LogName)
 	if err != nil {
 		return "", env.Notice, err
 	}

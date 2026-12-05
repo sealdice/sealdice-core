@@ -22,6 +22,14 @@ import (
 
 const cachedLogProbeTimeout = 3 * time.Second
 
+// GetAllLines returns the rows in the reading order of the requested log.
+func GetAllLines(db engine.DatabaseOperator, groupID, logName string) ([]*model.LogOneItem, error) {
+	if service.IsForwardLogGroup(groupID) {
+		return service.ForwardLogGetAllLines(db, groupID, logName)
+	}
+	return service.LogGetAllLines(db, groupID, logName)
+}
+
 // TextLine omits empty account brackets for forward nodes that only carry a display name.
 func TextLine(groupID, nickname, account string, timestamp int64, body string) string {
 	if account != "" || !service.IsForwardLogGroup(groupID) {

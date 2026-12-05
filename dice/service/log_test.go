@@ -33,6 +33,28 @@ func (o *logInfoTestOperator) GetLogDB(_ constant.DBMode) *gorm.DB    { return o
 func (o *logInfoTestOperator) GetCensorDB(_ constant.DBMode) *gorm.DB { return o.db }
 func (o *logInfoTestOperator) Close()                                 {}
 
+func TestLogLineQueryOrder(t *testing.T) {
+	db := newLogInfoTestDB(t)
+	op := &logInfoTestOperator{db: db, dbType: constant.SQLITE}
+	groupID := service.ForwardLogGroup("QQ-Group:1001")
+	logID, err := service.LogGetOrCreate(op, groupID, "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []model.LogOneItem{{LogID: logID, Time: 20}, {LogID: logID, Time: 10}}
+	if createErr := db.Create(&items).Error; createErr != nil {
+		t.Fatal(createErr)
+	}
+	chronological, err := service.LogGetAllLines(op, groupID, "log")
+	if err != nil || len(chronological) != 2 || chronological[0].ID != items[1].ID {
+		t.Fatalf("expected earlier message first, got %v, err %v", chronological, err)
+	}
+	forward, err := service.ForwardLogGetAllLines(op, groupID, "log")
+	if err != nil || len(forward) != 2 || forward[0].ID != items[0].ID {
+		t.Fatalf("expected first inserted node first, got %v, err %v", forward, err)
+	}
+}
+
 func TestLogGetInfoUsesSQLiteSequenceForRows(t *testing.T) {
 	db := newLogInfoTestDB(t)
 	seedLogInfoTestDB(t, db)

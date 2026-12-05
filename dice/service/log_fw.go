@@ -22,6 +22,11 @@ const (
 
 func IsForwardLogGroup(groupID string) bool { return strings.HasPrefix(groupID, forwardLogPrefix) }
 
+// ForwardLogGetAllLines reads a stored forward log group in node insertion order.
+func ForwardLogGetAllLines(op engine.DatabaseOperator, groupID, logName string) ([]*model.LogOneItem, error) {
+	return logGetAllLines(op, groupID, logName, "id ASC")
+}
+
 // CurrentForwardLog returns nil if the conversation has no selected archive.
 func CurrentForwardLog(op engine.DatabaseOperator, groupID string) (*model.LogInfo, bool, error) {
 	var log model.LogInfo
