@@ -56,25 +56,25 @@ func (pa *PlatformAdapterOfficialQQ) receiveOfficialLogFW(event *dto.WSPayload, 
 	receiveLogFW(pa.EndPoint, msg, id, func() ([]model.LogOneItem, error) {
 		var items []model.LogOneItem
 		for _, record := range records {
-			items = append(items, officialLogFWItems(record, msg.Time)...)
+			items = append(items, officialLogFWItems(record)...)
 		}
 		return items, nil
 	})
 }
 
-func officialLogFWItems(record gjson.Result, received int64) []model.LogOneItem {
-	if flat := parseOfficialLogFWText(record.Get("content").String(), received); len(flat) > 0 {
+func officialLogFWItems(record gjson.Result) []model.LogOneItem {
+	if flat := parseOfficialLogFWText(record.Get("content").String()); len(flat) > 0 {
 		return flat
 	}
 	var items []model.LogOneItem
 	for _, node := range record.Get("msg_elements").Array() {
 		content := node.Get("content").String()
-		if flat := parseOfficialLogFWText(content, received); len(flat) > 0 {
+		if flat := parseOfficialLogFWText(content); len(flat) > 0 {
 			items = append(items, flat...)
 			continue
 		}
 		if node.Get("message_type").Int() == 102 || (content == "" && node.Get("msg_elements").IsArray()) {
-			items = append(items, officialLogFWItems(node, received)...)
+			items = append(items, officialLogFWItems(node)...)
 			continue
 		}
 		part := &Message{Message: content}
@@ -94,10 +94,10 @@ func officialLogFWItems(record gjson.Result, received int64) []model.LogOneItem 
 		}
 		uid := logFWField(node, "author.member_openid", "author.user_openid", "author.id").String()
 		name := cmp.Or(node.Get("author.username").String(), uid, "未知发言人")
-		ts := received
+		var ts int64
 		stamp := node.Get("timestamp")
 		if t, err := time.Parse(time.RFC3339, stamp.String()); err == nil {
-			ts = t.Unix()
+			ts = max(t.Unix(), 0)
 		} else if stamp.Type == gjson.Number && stamp.Int() > 0 {
 			ts = stamp.Int()
 		}
@@ -112,7 +112,7 @@ var (
 )
 
 // QQ can render the whole archive into one content string, even in a C2C event.
-func parseOfficialLogFWText(text string, received int64) []model.LogOneItem {
+func parseOfficialLogFWText(text string) []model.LogOneItem {
 	blocks := officialFWHeader.Split(text, -1)
 	if len(blocks) < 2 {
 		return nil
@@ -152,7 +152,7 @@ func parseOfficialLogFWText(text string, received int64) []model.LogOneItem {
 			}
 		}
 		if body := strings.TrimRight(strings.Join(lines, "\n"), "\n"); body != "" {
-			items = append(items, model.LogOneItem{Nickname: name, Time: received, Message: body})
+			items = append(items, model.LogOneItem{Nickname: name, Message: body})
 		}
 	}
 	return items

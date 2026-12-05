@@ -157,6 +157,10 @@ func (pa *PlatformAdapterMilky) Serve() int {
 	return pa.serveMilky(0)
 }
 
+func addAsyncMilkyHandler[T any](session *milky.Session, handle func(*milky.Session, *T)) {
+	session.AddHandler(func(s *milky.Session, event *T) { go handle(s, event) })
+}
+
 func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 	log := zap.S().Named(logger.LogKeyAdapter)
 	wsGateway := strings.TrimSuffix(pa.WsGateway, "/")
@@ -170,6 +174,8 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 		return 0
 	}
 	pa.prepareMilkyTransport(session)
+	// Admit messages in WebSocket order; other event handlers can still run independently.
+	session.SyncEvents = true
 	session.AddHandler(func(session2 *milky.Session, m *milky.BotOffline) {
 		if m != nil {
 			pa.onMilkyBotOffline(session2, m.Reason)
@@ -248,7 +254,7 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 		}
 		pa.EndPoint.Session.ExecuteNew(pa.EndPoint, msg)
 	})
-	session.AddHandler(func(session2 *milky.Session, m *milky.GroupNudge) {
+	addAsyncMilkyHandler(session, func(session2 *milky.Session, m *milky.GroupNudge) {
 		if m == nil {
 			return
 		}
@@ -268,7 +274,7 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 			IsPrivate: false,
 		})
 	})
-	session.AddHandler(func(session2 *milky.Session, m *milky.FriendNudge) {
+	addAsyncMilkyHandler(session, func(session2 *milky.Session, m *milky.FriendNudge) {
 		if m == nil {
 			return
 		}
@@ -291,7 +297,7 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 		}
 		pa.EndPoint.Session.OnPoke(CreateTempCtx(pa.EndPoint, msg), event)
 	})
-	session.AddHandler(func(session2 *milky.Session, m *milky.GroupMemberDecrease) {
+	addAsyncMilkyHandler(session, func(session2 *milky.Session, m *milky.GroupMemberDecrease) {
 		if m == nil {
 			return
 		}
@@ -323,7 +329,7 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 			}
 		}
 	})
-	session.AddHandler(func(session2 *milky.Session, m *milky.GroupMemberIncrease) {
+	addAsyncMilkyHandler(session, func(session2 *milky.Session, m *milky.GroupMemberIncrease) {
 		ctx := &MsgContext{MessageType: "group", EndPoint: pa.EndPoint, Session: pa.EndPoint.Session, Dice: pa.EndPoint.Session.Parent}
 		inviterID := FormatDiceIDQQ(strconv.FormatInt(m.InvitorID, 10))
 		msg := &Message{
@@ -345,7 +351,7 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 			pa.EndPoint.Session.OnGroupMemberJoined(ctx, msg)
 		}
 	})
-	session.AddHandler(func(session *milky.Session, m *milky.GroupMute) {
+	addAsyncMilkyHandler(session, func(session *milky.Session, m *milky.GroupMute) {
 		if m == nil {
 			return
 		}
@@ -363,13 +369,13 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 			ctx.Notice(txt, NoticeTypeGroup)
 		}
 	})
-	session.AddHandler(func(session2 *milky.Session, m *milky.FriendRequest) {
+	addAsyncMilkyHandler(session, func(session2 *milky.Session, m *milky.FriendRequest) {
 		if m != nil {
 			ctx := &MsgContext{MessageType: "private", EndPoint: pa.EndPoint, Session: pa.EndPoint.Session, Dice: pa.EndPoint.Session.Parent}
 			pa.handelFriendRequest(ctx, m)
 		}
 	})
-	session.AddHandler(func(session2 *milky.Session, m *milky.GroupInvitation) {
+	addAsyncMilkyHandler(session, func(session2 *milky.Session, m *milky.GroupInvitation) {
 		dm := pa.EndPoint.Session.Parent.Parent
 		if m == nil {
 			return
@@ -415,7 +421,7 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 
 		pa.SetGroupAddRequest(m.GroupID, m.InvitationSeq, true)
 	})
-	session.AddHandler(func(session2 *milky.Session, m *milky.MessageRecall) {
+	addAsyncMilkyHandler(session, func(session2 *milky.Session, m *milky.MessageRecall) {
 		if m == nil {
 			return
 		}

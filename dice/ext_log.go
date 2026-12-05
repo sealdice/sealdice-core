@@ -1236,7 +1236,7 @@ func GetLogTxt(ctx *MsgContext, groupID string, logName string, fileNamePrefix s
 				return
 			default:
 				// 获取当前游标对应的数据
-				cursorLines, cursor, err := service.LogGetCursorLines(ctx.Dice.DBOperator, groupID, logName, currentCursor)
+				cursorLines, cursor, err := storylog.GetExportCursorLines(ctx.Dice.DBOperator, groupID, logName, currentCursor)
 				if err != nil {
 					resultCh <- err
 					return

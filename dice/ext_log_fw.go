@@ -34,20 +34,39 @@ type logFWQueue struct {
 	last chan struct{}
 }
 
-func (q *logFWQueue) submit(d *Dice, task func()) {
+func (q *logFWQueue) inOrder(task func()) func() {
 	done := make(chan struct{})
 	q.mu.Lock()
 	prev := q.last
 	q.last = done
 	q.mu.Unlock()
-	d.runMessageTask(func() {
+	return func() {
 		defer close(done)
-		defer ErrorLogAndContinue(d)
 		if prev != nil {
 			<-prev
 		}
 		task()
-	})
+	}
+}
+
+func (q *logFWQueue) submit(d *Dice, task func()) {
+	d.runMessageTask(q.inOrder(func() {
+		defer ErrorLogAndContinue(d)
+		task()
+	}))
+}
+
+// Claim the command's place before an asynchronous command handler can be overtaken
+// by the next incoming forward. Permission checks and command overrides run as usual.
+func (ctx *MsgContext) runCommandTask(args *CmdArgs, runInSync bool, task func()) {
+	if args.Command == "logfw" && ctx.Group != nil {
+		ctx.logFWCommandQueued = true
+		ctx.Group.logFWQueue.submit(ctx.Dice, task)
+	} else if runInSync {
+		task()
+	} else {
+		ctx.Dice.runMessageTask(task)
+	}
 }
 
 func newLogFWCommand() *CmdItemInfo {
@@ -70,7 +89,7 @@ func newLogFWCommand() *CmdItemInfo {
 				return showHelp
 			}
 
-			ctx.Group.logFWQueue.submit(ctx.Dice, func() {
+			run := func() {
 				reply, err := runLogFWCommand(ctx, msg, sub, name)
 				if err != nil {
 					reply = "合并转发日志操作失败：" + err.Error()
@@ -78,10 +97,54 @@ func newLogFWCommand() *CmdItemInfo {
 				if reply != "" {
 					ReplyToSenderRaw(ctx, msg, reply, "skip")
 				}
-			})
+			}
+			if ctx.logFWCommandQueued {
+				run()
+			} else {
+				// An alias or an extension may invoke Solve outside normal dispatch.
+				ctx.Group.logFWQueue.submit(ctx.Dice, run)
+			}
 			return CmdExecuteResult{Matched: true, Solved: true}
 		},
 	}
+}
+
+type forwardLogState struct {
+	ID uint64 `json:"id"`
+	On bool   `json:"on"`
+}
+
+// A nil group field predates the selection (or has never used logfw). A saved
+// zero ID means no selection and must not restore an old marker after a restart.
+func (ctx *MsgContext) getForwardLogState() (forwardLogState, error) {
+	if state := ctx.Group.forwardLog.Load(); state != nil {
+		return *state, nil
+	}
+	id, on, err := service.LegacyForwardLogSelection(ctx.Dice.DBOperator, ctx.Group.GroupID)
+	if err != nil {
+		return forwardLogState{}, err
+	}
+	return ctx.setForwardLog(id, on), nil
+}
+
+func (ctx *MsgContext) setForwardLog(id uint64, on bool) forwardLogState {
+	state := forwardLogState{ID: id, On: on}
+	ctx.Group.forwardLog.Store(&state)
+	ctx.Group.MarkDirty(ctx.Dice)
+	return state
+}
+
+// A saved selection can outlive the archive if it was deleted through the log API.
+func (ctx *MsgContext) selectedForwardLog(state forwardLogState) (*model.LogInfo, error) {
+	if state.ID == 0 {
+		return nil, nil
+	}
+	log, err := service.LogGetByID(ctx.Dice.DBOperator, state.ID)
+	if errors.Is(err, service.ErrLogNotFound) || (err == nil && log.GroupID != service.ForwardLogGroup(ctx.Group.GroupID)) {
+		ctx.setForwardLog(0, false)
+		return nil, nil
+	}
+	return log, err
 }
 
 func runLogFWCommand(ctx *MsgContext, msg *Message, sub, name string) (string, error) {
@@ -89,9 +152,11 @@ func runLogFWCommand(ctx *MsgContext, msg *Message, sub, name string) (string, e
 	scope := service.ForwardLogGroup(groupID)
 	switch sub {
 	case "clear":
-		return "已清除本会话的全部转发日志。", service.ClearForwardLogs(op, groupID)
-	case "del":
-		return fmt.Sprintf("已删除转发日志《%s》。", name), service.LogDelete(op, scope, name)
+		if err := service.ClearForwardLogs(op, groupID); err != nil {
+			return "", err
+		}
+		ctx.setForwardLog(0, false)
+		return "已清除本会话的全部转发日志。", nil
 	case "new", "on":
 		switch ctx.EndPoint.Adapter.(type) {
 		case logFWRequester:
@@ -103,37 +168,57 @@ func runLogFWCommand(ctx *MsgContext, msg *Message, sub, name string) (string, e
 			return "当前连接无法读取合并转发，请使用 QQ 官方机器人、Milky 或 OneBot。", nil
 		}
 	}
-	if sub == "new" && name == "" {
-		name = time.Now().Format("log-20060102-150405")
-	}
-	if name == "" {
-		current, on, err := service.CurrentForwardLog(op, groupID)
+	if sub == "new" {
+		if name == "" {
+			name = time.Now().Format("log-20060102-150405")
+		}
+		id, err := service.ResetForwardLog(op, groupID, name)
 		if err != nil {
 			return "", err
 		}
-		if current == nil {
-			return "当前没有选中的转发日志，请先使用 .logfw new [名称]。", nil
-		}
-		if sub == "off" {
-			if !on {
-				return "当前转发日志已暂停录入。", nil
-			}
-			return fmt.Sprintf("已暂停录入《%s》。", current.Name), service.PauseForwardLog(op, current.ID)
-		}
-		name = current.Name
+		ctx.setForwardLog(id, true)
+		return fmt.Sprintf("开始录入《%s》，请发送合并转发消息。", name), nil
 	}
-	if sub == "new" || sub == "on" {
-		return fmt.Sprintf("开始录入《%s》，请发送合并转发消息。", name), service.StartForwardLog(op, groupID, name, sub == "new")
-	}
-	log, err := service.LogGetByGroupIDAndName(op, scope, name)
+	state, err := ctx.getForwardLogState()
 	if err != nil {
 		return "", err
 	}
-	if err := service.PauseForwardLog(op, log.ID); err != nil {
+	var log *model.LogInfo
+	if name == "" {
+		log, err = ctx.selectedForwardLog(state)
+	} else {
+		log, err = service.LogGetByGroupIDAndName(op, scope, name)
+	}
+	if err != nil {
 		return "", err
 	}
+	if log == nil {
+		return "当前没有选中的转发日志，请先使用 .logfw new [名称]。", nil
+	}
+	switch sub {
+	case "on":
+		ctx.setForwardLog(log.ID, true)
+		return fmt.Sprintf("开始录入《%s》，请发送合并转发消息。", log.Name), nil
+	case "del":
+		if err := service.LogDeleteByID(op, log.ID); err != nil {
+			return "", err
+		}
+		if state.ID == log.ID {
+			ctx.setForwardLog(0, false)
+		}
+		return fmt.Sprintf("已删除转发日志《%s》。", log.Name), nil
+	case "off":
+		if !state.On {
+			return "当前转发日志已暂停录入。", nil
+		}
+		ctx.setForwardLog(log.ID, false)
+		return fmt.Sprintf("已暂停录入《%s》。", log.Name), nil
+	}
+	if state.ID == log.ID && state.On {
+		ctx.setForwardLog(log.ID, false)
+	}
 	if log.Size == nil || *log.Size == 0 {
-		return fmt.Sprintf("《%s》已结束录入，日志为空。", name), nil
+		return fmt.Sprintf("《%s》已结束录入，日志为空。", log.Name), nil
 	}
 	return exportLogFW(ctx, msg, log)
 }
@@ -159,15 +244,23 @@ func receiveLogFW(ep *EndPointInfo, msg *Message, id string, read func() ([]mode
 		return
 	}
 	group.logFWQueue.submit(ctx.Dice, func() {
-		log, on, err := service.CurrentForwardLog(ctx.Dice.DBOperator, groupID)
+		state, err := ctx.getForwardLogState()
 		if err != nil {
 			ctx.Dice.Logger.Errorf("读取转发日志状态失败: %v", err)
 			return
 		}
-		if !on {
+		if !state.On {
 			return
 		}
 		if ctx.fillPrivilege(msg) == -30 {
+			return
+		}
+		log, err := ctx.selectedForwardLog(state)
+		if err != nil {
+			ctx.Dice.Logger.Errorf("读取转发日志失败: %v", err)
+			return
+		}
+		if log == nil {
 			return
 		}
 		items, err := read()

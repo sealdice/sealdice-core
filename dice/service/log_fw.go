@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilagod/gorm-cursor-paginator/v2/paginator"
 	"gorm.io/gorm"
 
 	"sealdice-core/model"
@@ -22,49 +23,46 @@ const (
 
 func IsForwardLogGroup(groupID string) bool { return strings.HasPrefix(groupID, forwardLogPrefix) }
 
-// ForwardLogGetAllLines reads a stored forward log group in node insertion order.
+// Missing node timestamps are zero. Those nodes and nodes in the same second
+// retain insertion order, even when they come from different forward messages.
 func ForwardLogGetAllLines(op engine.DatabaseOperator, groupID, logName string) ([]*model.LogOneItem, error) {
-	return logGetAllLines(op, groupID, logName, "id ASC")
+	return logGetAllLines(op, groupID, logName, "time ASC, id ASC")
 }
 
-// CurrentForwardLog returns nil if the conversation has no selected archive.
-func CurrentForwardLog(op engine.DatabaseOperator, groupID string) (*model.LogInfo, bool, error) {
+func ForwardLogGetExportCursorLines(op engine.DatabaseOperator, groupID, logName string, cursor paginator.Cursor) ([]model.LogOneItemParquet, paginator.Cursor, error) {
+	return logGetExportCursorLines(op, groupID, logName, cursor, "Time", "ID")
+}
+
+// LegacyForwardLogSelection reads the selection saved by older versions of .logfw.
+func LegacyForwardLogSelection(op engine.DatabaseOperator, groupID string) (uint64, bool, error) {
 	var log model.LogInfo
-	err := op.GetLogDB(constant.READ).Where("group_id = ? AND extra IS NOT NULL", ForwardLogGroup(groupID)).
+	err := op.GetLogDB(constant.READ).Select("id", "extra").
+		Where("group_id = ? AND extra IN ?", ForwardLogGroup(groupID), []string{forwardLogRecording, "paused"}).
 		Limit(1).Find(&log).Error
-	if err != nil || log.ID == 0 {
-		return nil, false, err
-	}
-	return &log, *log.Extra == forwardLogRecording, nil
+	return log.ID, log.Extra != nil && *log.Extra == forwardLogRecording, err
 }
 
-func StartForwardLog(op engine.DatabaseOperator, groupID, name string, fresh bool) error {
+// ResetForwardLog creates an archive or clears its existing contents in one transaction.
+func ResetForwardLog(op engine.DatabaseOperator, groupID, name string) (uint64, error) {
 	scope := ForwardLogGroup(groupID)
-	return op.GetLogDB(constant.WRITE).Transaction(func(tx *gorm.DB) error {
-		id, err := getIDByGroupIDAndName(tx, scope, name)
-		switch {
-		case fresh && errors.Is(err, ErrLogNotFound):
+	var id uint64
+	err := op.GetLogDB(constant.WRITE).Transaction(func(tx *gorm.DB) error {
+		var err error
+		id, err = getIDByGroupIDAndName(tx, scope, name)
+		if errors.Is(err, ErrLogNotFound) {
 			id, err = createLog(tx, scope, name, time.Now().Unix())
-		case fresh && err == nil:
-			if err = tx.Where("log_id = ?", id).Delete(&model.LogOneItem{}).Error; err == nil {
-				err = tx.Model(&model.LogInfo{}).Where("id = ?", id).
-					Updates(map[string]any{"size": 0, "upload_url": "", "upload_time": 0}).Error
-			}
+			return err
 		}
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&model.LogInfo{}).Where("group_id = ? AND extra IS NOT NULL", scope).
-			UpdateColumn("extra", nil).Error; err != nil {
+		if err := tx.Where("log_id = ?", id).Delete(&model.LogOneItem{}).Error; err != nil {
 			return err
 		}
-		return tx.Model(&model.LogInfo{}).Where("id = ?", id).UpdateColumn("extra", forwardLogRecording).Error
+		return tx.Model(&model.LogInfo{}).Where("id = ?", id).
+			Updates(map[string]any{"size": 0, "upload_url": "", "upload_time": 0}).Error
 	})
-}
-
-func PauseForwardLog(op engine.DatabaseOperator, logID uint64) error {
-	return op.GetLogDB(constant.WRITE).Model(&model.LogInfo{}).Where("id = ? AND extra = ?", logID, forwardLogRecording).
-		UpdateColumn("extra", "paused").Error
+	return id, err
 }
 
 func ClearForwardLogs(op engine.DatabaseOperator, groupID string) error {

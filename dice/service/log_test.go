@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/pilagod/gorm-cursor-paginator/v2/paginator"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -41,17 +42,47 @@ func TestLogLineQueryOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items := []model.LogOneItem{{LogID: logID, Time: 20}, {LogID: logID, Time: 10}}
-	if createErr := db.Create(&items).Error; createErr != nil {
+	// Cross the 4,000-row export boundary inside a timestamp shared by many nodes.
+	items := make([]model.LogOneItem, 4003)
+	for i := range items {
+		items[i] = model.LogOneItem{LogID: logID, Time: 10}
+	}
+	items[0].Time = 20
+	items[1].Time = 0
+	items[3].Time = 0
+	if createErr := db.CreateInBatches(items, 50).Error; createErr != nil {
 		t.Fatal(createErr)
 	}
-	chronological, err := service.LogGetAllLines(op, groupID, "log")
-	if err != nil || len(chronological) != 2 || chronological[0].ID != items[1].ID {
-		t.Fatalf("expected earlier message first, got %v, err %v", chronological, err)
-	}
 	forward, err := service.ForwardLogGetAllLines(op, groupID, "log")
-	if err != nil || len(forward) != 2 || forward[0].ID != items[0].ID {
-		t.Fatalf("expected first inserted node first, got %v, err %v", forward, err)
+	if err != nil || len(forward) != len(items) {
+		t.Fatalf("got %d forward lines, err %v", len(forward), err)
+	}
+	for i := 1; i < len(forward); i++ {
+		prev, next := forward[i-1], forward[i]
+		if prev.Time > next.Time || (prev.Time == next.Time && prev.ID >= next.ID) {
+			t.Fatalf("out of order at row %d: (%d, %d) then (%d, %d)", i, prev.Time, prev.ID, next.Time, next.ID)
+		}
+	}
+	read := 0
+	cursor := paginator.Cursor{}
+	for {
+		page, next, pageErr := service.ForwardLogGetExportCursorLines(op, groupID, "log", cursor)
+		if pageErr != nil {
+			t.Fatal(pageErr)
+		}
+		for _, row := range page {
+			if read >= len(forward) || row.ID != forward[read].ID {
+				t.Fatalf("export order differs at row %d", read)
+			}
+			read++
+		}
+		if next.After == nil {
+			break
+		}
+		cursor.After = next.After
+	}
+	if read != len(forward) {
+		t.Fatalf("exported %d of %d lines", read, len(forward))
 	}
 }
 

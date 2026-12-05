@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilagod/gorm-cursor-paginator/v2/paginator"
 	"go.uber.org/zap"
 
 	"sealdice-core/dice/service"
@@ -35,7 +36,18 @@ func TextLine(groupID, nickname, account string, timestamp int64, body string) s
 	if account != "" || !service.IsForwardLogGroup(groupID) {
 		nickname += "(" + account + ")"
 	}
-	return nickname + " " + time.Unix(timestamp, 0).Format(time.DateTime) + "\n" + body + "\n\n"
+	stamp := time.Unix(timestamp, 0).Format(time.DateTime)
+	if timestamp == 0 && service.IsForwardLogGroup(groupID) {
+		stamp = "时间未知"
+	}
+	return nickname + " " + stamp + "\n" + body + "\n\n"
+}
+
+func GetExportCursorLines(db engine.DatabaseOperator, groupID, logName string, cursor paginator.Cursor) ([]model.LogOneItemParquet, paginator.Cursor, error) {
+	if service.IsForwardLogGroup(groupID) {
+		return service.ForwardLogGetExportCursorLines(db, groupID, logName, cursor)
+	}
+	return service.LogGetExportCursorLines(db, groupID, logName, cursor)
 }
 
 type cachedLogProbeResult uint8

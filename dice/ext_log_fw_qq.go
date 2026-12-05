@@ -93,7 +93,7 @@ func receiveLogFWID(ep *EndPointInfo, msg *Message, p logFWRequester, id string)
 		if err != nil {
 			return nil, err
 		}
-		return parseLogFWNodes(data, msg.Time), nil
+		return parseLogFWNodes(data), nil
 	})
 }
 
@@ -125,7 +125,7 @@ func logFWField(value gjson.Result, fields ...string) gjson.Result {
 	return gjson.Result{}
 }
 
-func parseLogFWNodes(data gjson.Result, fallbackTime int64) []model.LogOneItem {
+func parseLogFWNodes(data gjson.Result) []model.LogOneItem {
 	nodes := data
 	if !nodes.IsArray() {
 		nodes = logFWField(data, "messages", "message", "nodes")
@@ -151,7 +151,7 @@ func parseLogFWNodes(data gjson.Result, fallbackTime int64) []model.LogOneItem {
 			}
 		}
 		item := model.LogOneItem{Nickname: cmp.Or(name, uid, "未知发言人"), IMUserID: uid,
-			Time: cmp.Or(node.Get("time").Int(), fallbackTime), Message: logFWBody(body)}
+			Time: max(node.Get("time").Int(), 0), Message: logFWBody(body)}
 		if uid != "" {
 			item.UniformID = FormatDiceIDQQ(uid)
 		}
