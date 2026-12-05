@@ -13,13 +13,42 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilagod/gorm-cursor-paginator/v2/paginator"
 	"go.uber.org/zap"
 
+	"sealdice-core/dice/service"
 	"sealdice-core/model"
 	"sealdice-core/utils/dboperator/engine"
 )
 
 const cachedLogProbeTimeout = 3 * time.Second
+
+// GetAllLines returns the rows in the reading order of the requested log.
+func GetAllLines(db engine.DatabaseOperator, groupID, logName string) ([]*model.LogOneItem, error) {
+	if service.IsForwardLogGroup(groupID) {
+		return service.ForwardLogGetAllLines(db, groupID, logName)
+	}
+	return service.LogGetAllLines(db, groupID, logName)
+}
+
+// TextLine omits empty account brackets for forward nodes that only carry a display name.
+func TextLine(groupID, nickname, account string, timestamp int64, body string) string {
+	if account != "" || !service.IsForwardLogGroup(groupID) {
+		nickname += "(" + account + ")"
+	}
+	stamp := time.Unix(timestamp, 0).Format(time.DateTime)
+	if timestamp == 0 && service.IsForwardLogGroup(groupID) {
+		stamp = "时间未知"
+	}
+	return nickname + " " + stamp + "\n" + body + "\n\n"
+}
+
+func GetExportCursorLines(db engine.DatabaseOperator, groupID, logName string, cursor paginator.Cursor) ([]model.LogOneItemParquet, paginator.Cursor, error) {
+	if service.IsForwardLogGroup(groupID) {
+		return service.ForwardLogGetExportCursorLines(db, groupID, logName, cursor)
+	}
+	return service.LogGetExportCursorLines(db, groupID, logName, cursor)
+}
 
 type cachedLogProbeResult uint8
 

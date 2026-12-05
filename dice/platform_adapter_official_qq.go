@@ -27,6 +27,7 @@ import (
 	"github.com/sealdice/botgo/event"
 	qqwebhook "github.com/sealdice/botgo/interaction/webhook"
 	"github.com/skip2/go-qrcode"
+	"github.com/tidwall/gjson"
 
 	qqbot "github.com/sealdice/botgo"
 	"github.com/sealdice/botgo/dto"
@@ -1085,7 +1086,9 @@ func (pa *PlatformAdapterOfficialQQ) GroupAtMessageReceive(event *dto.WSPayload,
 	log := s.Parent.Logger
 	log.Debugf("official qq: 收到群聊消息：%v, %v", event, data)
 
-	s.Execute(pa.EndPoint, pa.groupMsgToStdMsg(event, data), false)
+	msg := pa.groupMsgToStdMsg(event, data)
+	pa.receiveOfficialLogFW(event, msg)
+	s.Execute(pa.EndPoint, msg, false)
 	return nil
 }
 
@@ -1136,6 +1139,7 @@ func (pa *PlatformAdapterOfficialQQ) GroupMessageReceive(event *dto.WSPayload, d
 	log.Debugf("official qq: 收到群聊普通消息：%v, %v", event, data)
 
 	msg := pa.groupNormalMsgToStdMsg(event, data)
+	pa.receiveOfficialLogFW(event, msg)
 	s.Execute(pa.EndPoint, msg, false)
 	return nil
 }
@@ -1188,6 +1192,7 @@ func (pa *PlatformAdapterOfficialQQ) C2CMessageReceiveFromEvent(payload *dto.WSP
 	log.Debugf("official qq: 收到单聊消息: %v", data)
 
 	msg := pa.c2cMsgToStdMsg(data)
+	pa.receiveOfficialLogFW(payload, msg)
 	s.Execute(pa.EndPoint, msg, false)
 	return nil
 }
@@ -2742,20 +2747,42 @@ func (pa *PlatformAdapterOfficialQQ) ServeWebhook() int {
 }
 
 // newOfficialQQWebhookHandler 使用 botgo 的 webhook handler 处理回调。
-// 它会在验签前处理 op=13 回调地址校验，并统一处理 op=1 心跳、op=12 ACK、
-// 事件去重/panic 隔离以及异步处理。
+// 群聊和单聊按完整请求进入分发的顺序入队，转发读取和日志导出在会话队列中执行。
 func newOfficialQQWebhookHandler(pa *PlatformAdapterOfficialQQ, onError func(error)) http.Handler {
+	const maxBody = 2 << 20 // botgo webhook 的默认请求上限
 	options := qqwebhook.HandlerOptions{
 		Credentials: &qqtoken.QQBotCredentials{
 			AppID:     pa.AppID,
 			AppSecret: pa.AppSecret,
 		},
-		AckMode: qqwebhook.AckAsync,
+		AckMode:      qqwebhook.AckAsync,
+		ErrorHandler: onError,
+		MaxBodyBytes: maxBody,
 	}
-	if onError != nil {
-		options.ErrorHandler = onError
-	}
-	return qqwebhook.NewHandler(options)
+	async := qqwebhook.NewHandler(options)
+	options.AckMode = qqwebhook.AckSync
+	chat := qqwebhook.NewHandler(options)
+	var intake logFWQueue
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			async.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		if err != nil {
+			http.Error(w, "read body failed", http.StatusRequestEntityTooLarge)
+			return
+		}
+		intake.inOrder(func() {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			switch dto.EventType(gjson.GetBytes(body, "t").String()) {
+			case dto.EventGroupAtMessageCreate, dto.EventGroupMessageCreate, dto.EventC2CMessageCreate:
+				chat.ServeHTTP(w, r)
+			default:
+				async.ServeHTTP(w, r)
+			}
+		})()
+	})
 }
 
 type C2CRichMediaMessage struct {

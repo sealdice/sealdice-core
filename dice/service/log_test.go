@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/pilagod/gorm-cursor-paginator/v2/paginator"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -32,6 +33,58 @@ func (o *logInfoTestOperator) GetDataDB(_ constant.DBMode) *gorm.DB   { return o
 func (o *logInfoTestOperator) GetLogDB(_ constant.DBMode) *gorm.DB    { return o.db }
 func (o *logInfoTestOperator) GetCensorDB(_ constant.DBMode) *gorm.DB { return o.db }
 func (o *logInfoTestOperator) Close()                                 {}
+
+func TestLogLineQueryOrder(t *testing.T) {
+	db := newLogInfoTestDB(t)
+	op := &logInfoTestOperator{db: db, dbType: constant.SQLITE}
+	groupID := service.ForwardLogGroup("QQ-Group:1001")
+	logID, err := service.LogGetOrCreate(op, groupID, "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cross the 4,000-row export boundary inside a timestamp shared by many nodes.
+	items := make([]model.LogOneItem, 4003)
+	for i := range items {
+		items[i] = model.LogOneItem{LogID: logID, Time: 10}
+	}
+	items[0].Time = 20
+	items[1].Time = 0
+	items[3].Time = 0
+	if createErr := db.CreateInBatches(items, 50).Error; createErr != nil {
+		t.Fatal(createErr)
+	}
+	forward, err := service.ForwardLogGetAllLines(op, groupID, "log")
+	if err != nil || len(forward) != len(items) {
+		t.Fatalf("got %d forward lines, err %v", len(forward), err)
+	}
+	for i := 1; i < len(forward); i++ {
+		prev, next := forward[i-1], forward[i]
+		if prev.Time > next.Time || (prev.Time == next.Time && prev.ID >= next.ID) {
+			t.Fatalf("out of order at row %d: (%d, %d) then (%d, %d)", i, prev.Time, prev.ID, next.Time, next.ID)
+		}
+	}
+	read := 0
+	cursor := paginator.Cursor{}
+	for {
+		page, next, pageErr := service.ForwardLogGetExportCursorLines(op, groupID, "log", cursor)
+		if pageErr != nil {
+			t.Fatal(pageErr)
+		}
+		for _, row := range page {
+			if read >= len(forward) || row.ID != forward[read].ID {
+				t.Fatalf("export order differs at row %d", read)
+			}
+			read++
+		}
+		if next.After == nil {
+			break
+		}
+		cursor.After = next.After
+	}
+	if read != len(forward) {
+		t.Fatalf("exported %d of %d lines", read, len(forward))
+	}
+}
 
 func TestLogGetInfoUsesSQLiteSequenceForRows(t *testing.T) {
 	db := newLogInfoTestDB(t)

@@ -94,6 +94,8 @@ type PlatformAdapterGocq struct {
 	echoMap2       *SyncMap[any, *echoMapInfo]    `yaml:"-"`
 	Implementation string                         `json:"implementation" yaml:"implementation"`
 
+	logFWReplies SyncMap[string, chan []byte]
+
 	UseSignServer    bool              `json:"useSignServer"    yaml:"useSignServer"`
 	SignServerConfig *SignServerConfig `json:"signServerConfig" yaml:"signServerConfig"`
 	ExtraArgs        string            `json:"extraArgs"        yaml:"extraArgs"`
@@ -479,6 +481,12 @@ func (pa *PlatformAdapterGocq) Serve() int {
 
 	socket.OnTextMessage = func(message string, socket gowebsocket.Socket) {
 		defer ErrorLogAndContinue(pa.EndPoint.Session.Parent)
+		if strings.Contains(message, `"logfw-`) {
+			if ch, ok := pa.logFWReplies.LoadAndDelete(gjson.Get(message, "echo").String()); ok {
+				ch <- []byte(message)
+				return
+			}
+		}
 		// if strings.Contains(message, `.`) {
 		//	log.Info("...", message)
 		// }
@@ -1080,6 +1088,9 @@ func (pa *PlatformAdapterGocq) Serve() int {
 				if msg.Sender.Nickname == "" {
 					msg.Sender.Nickname = "未知用户"
 				}
+			}
+			if strings.Contains(message, "forward") {
+				receiveOneBotLogFW(ep, msg, pa, gjson.Get(message, "message"))
 			}
 			session.Execute(ep, msg, false)
 		} else {

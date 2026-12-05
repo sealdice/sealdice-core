@@ -456,6 +456,10 @@ func CreateLoggerPaginator(
 }
 
 func LogGetAllLines(operator engine2.DatabaseOperator, groupID string, logName string) ([]*model.LogOneItem, error) {
+	return logGetAllLines(operator, groupID, logName, "time ASC")
+}
+
+func logGetAllLines(operator engine2.DatabaseOperator, groupID, logName, order string) ([]*model.LogOneItem, error) {
 	db := operator.GetLogDB(constant.READ)
 	// 获取log的ID
 	logID, err := getIDByGroupIDAndName(db, groupID, logName)
@@ -472,7 +476,7 @@ func LogGetAllLines(operator engine2.DatabaseOperator, groupID string, logName s
 	err = db.Model(&model.LogOneItem{}).
 		Select("id, nickname, im_userid, time, message, is_dice, command_id, command_info, raw_msg_id, user_uniform_id").
 		Where("log_id = ?", logID).
-		Order("time ASC").
+		Order(order).
 		Find(&items).Error
 
 	if err != nil {
@@ -535,6 +539,10 @@ func LogGetCursorLines(operator engine2.DatabaseOperator, groupID string, logNam
 }
 
 func LogGetExportCursorLines(operator engine2.DatabaseOperator, groupID string, logName string, cursor paginator.Cursor) ([]model.LogOneItemParquet, paginator.Cursor, error) {
+	return logGetExportCursorLines(operator, groupID, logName, cursor, "ID", "Time")
+}
+
+func logGetExportCursorLines(operator engine2.DatabaseOperator, groupID, logName string, cursor paginator.Cursor, keys ...string) ([]model.LogOneItemParquet, paginator.Cursor, error) {
 	db := operator.GetLogDB(constant.READ)
 	// 获取log的ID
 	logID, err := getIDByGroupIDAndName(db, groupID, logName)
@@ -550,6 +558,7 @@ func LogGetExportCursorLines(operator engine2.DatabaseOperator, groupID string, 
 		Where("log_id = ?", logID)
 	// 获取游标分页器
 	p := CreateLoggerPaginator(cursor, nil)
+	p.SetKeys(keys...)
 	// 进行游标分页
 	result, cursor, err := p.Paginate(stmt, &items)
 	if err != nil {
@@ -595,7 +604,7 @@ func LogGetLinePage(operator engine2.DatabaseOperator, param *QueryLogLinePage) 
 	err = db.Model(&model.LogOneItem{}).
 		Select("id, nickname, im_userid, time, message, is_dice, command_id, command_info, raw_msg_id, user_uniform_id").
 		Where("log_id = ?", logID).
-		Order("time ASC").
+		Order("time ASC, id ASC").
 		Limit(param.PageSize).
 		Offset((param.PageNum - 1) * param.PageSize).
 		Scan(&items).Error

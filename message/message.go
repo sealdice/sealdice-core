@@ -466,14 +466,6 @@ func localPathFromResourceReference(raw string) (string, error) {
 	return filepath.FromSlash(localPath), nil
 }
 
-func pathWithinRoot(candidate, root string) bool {
-	rel, err := filepath.Rel(root, candidate)
-	if err != nil || filepath.IsAbs(rel) {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 func localPathToFileURL(absolutePath string) string {
 	fileURLPath := filepath.ToSlash(absolutePath)
 	// Windows 盘符必须写成 /C:/...，url.URL 才会生成标准的 file:///C:/...。
@@ -493,23 +485,33 @@ func normalizeLocalFileReference(raw string) (string, string, os.FileInfo, error
 	if err != nil {
 		return "", "", nil, &CQFileError{Kind: CQFileErrInvalidURL, Raw: raw, Normalized: localPath, Cause: err}
 	}
-	absolutePath = filepath.Clean(absolutePath)
-
-	// 本地资源仍只允许来自程序目录或系统临时目录。filepath.Rel 能正确区分
-	// 同名前缀的相邻目录，避免简单字符串前缀判断造成越界。
-	cwd, cwdErr := os.Getwd()
-	tempDir, tempErr := filepath.Abs(os.TempDir())
-	allowed := cwdErr == nil && pathWithinRoot(absolutePath, filepath.Clean(cwd))
-	allowed = allowed || tempErr == nil && pathWithinRoot(absolutePath, filepath.Clean(tempDir))
-	if !allowed {
-		return "", "", nil, &CQFileError{Kind: CQFileErrRestricted, Raw: raw, Normalized: absolutePath}
+	for _, base := range []string{".", os.TempDir()} {
+		dir, absErr := filepath.Abs(base)
+		if absErr != nil {
+			continue
+		}
+		rel, relErr := filepath.Rel(dir, absolutePath)
+		if relErr != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		root, openErr := os.OpenRoot(dir)
+		if openErr != nil {
+			return "", "", nil, &CQFileError{Kind: CQFileErrUnavailable, Raw: raw, Normalized: absolutePath, Cause: openErr}
+		}
+		defer root.Close()
+		info, statErr := root.Stat(rel)
+		if statErr != nil {
+			return "", "", nil, &CQFileError{Kind: CQFileErrUnavailable, Raw: raw, Normalized: absolutePath, Cause: statErr}
+		}
+		return localPathToFileURL(absolutePath), absolutePath, info, nil
 	}
+	return "", "", nil, &CQFileError{Kind: CQFileErrRestricted, Raw: raw, Normalized: absolutePath}
+}
 
-	info, err := os.Stat(absolutePath) //nolint:gosec
-	if err != nil {
-		return "", "", nil, &CQFileError{Kind: CQFileErrUnavailable, Raw: raw, Normalized: absolutePath, Cause: err}
-	}
-	return localPathToFileURL(absolutePath), absolutePath, info, nil
+// ResolveLocalFileURL 将工作目录或系统临时目录内的已有本地资源转换为 file URL。
+func ResolveLocalFileURL(raw string) (string, error) {
+	fileURL, _, _, err := normalizeLocalFileReference(raw)
+	return fileURL, err
 }
 
 // NormalizeLocalResourcePath 将本地资源引用规范化为绝对 file URL。
@@ -533,8 +535,7 @@ func NormalizeLocalResourcePath(raw string) (string, error) {
 		return raw, nil
 	}
 
-	normalized, _, _, err := normalizeLocalFileReference(raw)
-	return normalized, err
+	return ResolveLocalFileURL(raw)
 }
 
 func FilepathToFileElement(fp string) (*FileElement, error) {
@@ -686,7 +687,7 @@ func SealCodeToCqCode(text string) string {
 		return cq.Compile()
 	}
 
-	normalized, _, _, err := normalizeLocalFileReference(fn)
+	normalized, err := ResolveLocalFileURL(fn)
 	if err != nil {
 		var fileErr *CQFileError
 		if errors.As(err, &fileErr) {

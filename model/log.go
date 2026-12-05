@@ -102,8 +102,7 @@ type LogInfo struct {
 	// 不能在这里绑定column，因为column会给你建立那一列。
 	// TODO: 将这个字段使用上会不会比后台查询就JOIN更合适？
 	Size *int `gorm:"column:size" json:"size"`
-	// 数据库里有，json不展示的
-	// 允许数据库NULL值（该字段当前不使用）
+	// 旧版 .logfw 用 recording / paused 标记选中的日志；仅用于首次接续到群信息。
 	Extra *string `gorm:"column:extra" json:"-"`
 	// 原本标记为：测试版特供，由于原代码每次都会执行，故直接启用此处column记录。
 	UploadURL  string `gorm:"column:upload_url"  json:"-"` // 测试版特供

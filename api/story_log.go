@@ -10,6 +10,7 @@ import (
 
 	"sealdice-core/dice"
 	"sealdice-core/dice/service"
+	"sealdice-core/dice/storylog"
 	"sealdice-core/model"
 )
 
@@ -70,7 +71,7 @@ func storyGetItems(c echo.Context) error {
 	if !doAuth(c) {
 		return c.JSON(http.StatusForbidden, nil)
 	}
-	lines, err := service.LogGetAllLines(myDice.DBOperator, c.QueryParam("groupId"), c.QueryParam("name"))
+	lines, err := storylog.GetAllLines(myDice.DBOperator, c.QueryParam("groupId"), c.QueryParam("name"))
 	if err != nil {
 		myDice.Logger.Error("storyGetItems", err)
 		return c.JSON(http.StatusInternalServerError, err)

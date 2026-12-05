@@ -25,13 +25,13 @@ import (
 
 func GetLogTxtAndParquetFile(env UploadEnv) (*os.File, *bytes.Buffer, error) {
 	// 创建临时文件
+	firstKey, secondKey := "id", "time"
+	if service.IsForwardLogGroup(env.GroupID) {
+		firstKey, secondKey = "time", "id"
+	}
 	parquetBuffer := parquet.NewGenericBuffer[model.LogOneItemParquet](
-		parquet.SortingRowGroupConfig(
-			parquet.SortingColumns(
-				parquet.Ascending("id"),
-				parquet.Ascending("time"),
-			),
-		))
+		parquet.SortingRowGroupConfig(parquet.SortingColumns(parquet.Ascending(firstKey), parquet.Ascending(secondKey))),
+	)
 	buf := new(bytes.Buffer)
 	tempPattern, _ := buildTempPattern("sealdice_v105_prefix")
 	tempLog, err := os.CreateTemp("", tempPattern)
@@ -63,7 +63,7 @@ func GetLogTxtAndParquetFile(env UploadEnv) (*os.File, *bytes.Buffer, error) {
 				return
 			default:
 				// 获取当前游标对应的数据
-				cursorLines, cursor, err0 := service.LogGetExportCursorLines(env.Db, env.GroupID, env.LogName, currentCursor)
+				cursorLines, cursor, err0 := GetExportCursorLines(env.Db, env.GroupID, env.LogName, currentCursor)
 				if err0 != nil {
 					resultCh <- err0
 					return
@@ -71,8 +71,7 @@ func GetLogTxtAndParquetFile(env UploadEnv) (*os.File, *bytes.Buffer, error) {
 
 				// 写入当前批次的数据
 				for _, line := range cursorLines {
-					timeTxt := time.Unix(line.Time, 0).Format("2006-01-02 15:04:05")
-					text := fmt.Sprintf("%s(%v) %s\n%s\n\n", line.Nickname, line.IMUserID, timeTxt, line.Message)
+					text := TextLine(env.GroupID, line.Nickname, line.IMUserID, line.Time, line.Message)
 					if _, err0 = tempLog.WriteString(text); err0 != nil {
 						resultCh <- fmt.Errorf("写入日志导出临时文件失败: %w", err0)
 						return
@@ -156,7 +155,7 @@ func GetLogParquetBytes(env UploadEnv) (*bytes.Buffer, error) {
 				resultCh <- errors.New("日志导出超时（10秒限制），请尝试减少数据量或联系管理员")
 				return
 			default:
-				cursorLines, cursor, err0 := service.LogGetExportCursorLines(env.Db, env.GroupID, env.LogName, currentCursor)
+				cursorLines, cursor, err0 := GetExportCursorLines(env.Db, env.GroupID, env.LogName, currentCursor)
 				if err0 != nil {
 					resultCh <- err0
 					return
