@@ -57,19 +57,19 @@ func newLogFWCommand() *CmdItemInfo {
 			sub := strings.ToLower(args.GetArgN(1))
 			name := args.GetRestArgsFrom(2)
 			showHelp := CmdExecuteResult{Matched: true, Solved: true, ShowHelp: true}
+			valid := false
 			switch sub {
 			case "new", "on", "end":
+				valid = true
 			case "off", "clear":
-				if name != "" {
-					return showHelp
-				}
+				valid = name == ""
 			case "del":
-				if name == "" {
-					return showHelp
-				}
-			default:
+				valid = name != ""
+			}
+			if !valid {
 				return showHelp
 			}
+
 			ctx.Group.logFWQueue.submit(ctx.Dice, func() {
 				reply, err := runLogFWCommand(ctx, msg, sub, name)
 				if err != nil {
