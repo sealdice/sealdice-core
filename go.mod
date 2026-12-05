@@ -16,12 +16,14 @@ require (
 	github.com/antlabs/strsim v0.0.4
 	github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5
 	github.com/avast/retry-go v3.0.0+incompatible
+	github.com/blevesearch/mmap-go v1.2.0
 	github.com/bwmarrin/discordgo v0.29.0
 	github.com/bytedance/sonic v1.15.2
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/danielgtaylor/huma/v2 v2.34.1
 	github.com/dop251/goja v0.0.0-20260216154549-8b74ce4618c5
 	github.com/dop251/goja_nodejs v0.0.0-20250409162600-f7acab6894b0
+	github.com/emmansun/gmsm v0.44.1
 	github.com/evanw/esbuild v0.27.1
 	github.com/fy0/bluge v0.8.1
 	github.com/fy0/go-autostart v0.0.0-20220515100644-a25d81ed766b
@@ -42,6 +44,7 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/juliangruber/go-intersect v1.1.0
 	github.com/kardianos/service v1.2.4
+	github.com/klauspost/compress v1.18.7
 	github.com/labstack/echo/v4 v4.15.3
 	github.com/lascape/sat v1.0.4
 	github.com/lonelyevil/kook v0.0.31
@@ -71,6 +74,7 @@ require (
 	github.com/schollz/progressbar/v3 v3.19.1
 	github.com/sealdice/botgo v0.0.0-20261021133756-7994a476e417
 	github.com/sealdice/dicescript v0.0.0-20260729052003-c4c99fe00cb6
+	github.com/sixafter/aes-ctr-drbg v1.16.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/slack-go/slack v0.29.0
 	github.com/sunshineplan/imgconv v1.1.15
@@ -79,6 +83,7 @@ require (
 	github.com/tidwall/buntdb v1.3.2
 	github.com/tidwall/gjson v1.18.0
 	github.com/tidwall/sjson v1.2.5
+	github.com/tus/tusd/v2 v2.10.1
 	github.com/vmihailenco/msgpack v4.0.4+incompatible
 	github.com/xuri/excelize/v2 v2.11.0
 	github.com/yuin/goldmark v1.8.4
@@ -100,14 +105,6 @@ require (
 	gorm.io/driver/postgres v1.6.0
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.2
-)
-
-require (
-	github.com/blevesearch/mmap-go v1.2.0
-	github.com/emmansun/gmsm v0.44.1
-	github.com/klauspost/compress v1.18.7
-	github.com/sixafter/aes-ctr-drbg v1.16.0
-	github.com/tus/tusd/v2 v2.10.1
 )
 
 require (
@@ -145,7 +142,7 @@ require (
 	github.com/getlantern/hex v0.0.0-20220104173244-ad7e4b9194dc // indirect
 	github.com/getlantern/hidden v0.0.0-20220104173330-f221c5a24770 // indirect
 	github.com/getlantern/ops v0.0.0-20231025133620-f368ab734534 // indirect
-	github.com/go-logr/logr v1.4.3 // indirect
+	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/go-resty/resty/v2 v2.16.5 // indirect
@@ -214,9 +211,10 @@ require (
 	github.com/xuri/efp v0.0.1 // indirect
 	github.com/xuri/nfp v0.0.2-0.20250530014748-2ddeb826f9a9 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
-	go.opentelemetry.io/otel v1.44.0 // indirect
-	go.opentelemetry.io/otel/metric v1.44.0 // indirect
-	go.opentelemetry.io/otel/trace v1.44.0 // indirect
+	go.opentelemetry.io/otel v1.47.0 // indirect
+	go.opentelemetry.io/otel/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/metric v1.47.0 // indirect
+	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/arch v0.21.0 // indirect
 	golang.org/x/image v0.41.0 // indirect
