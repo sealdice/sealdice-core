@@ -32,7 +32,7 @@ func TestForwardLogRestoresLegacySelectionOnce(t *testing.T) {
 					t.Fatal(err)
 				}
 				ctx.Group = new(GroupInfo)
-				if err := json.Unmarshal(data, ctx.Group); err != nil {
+				if err = json.Unmarshal(data, ctx.Group); err != nil {
 					t.Fatal(err)
 				}
 				restored, err := ctx.getForwardLogState()

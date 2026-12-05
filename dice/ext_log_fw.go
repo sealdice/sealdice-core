@@ -137,12 +137,12 @@ func (ctx *MsgContext) setForwardLog(id uint64, on bool) forwardLogState {
 // A saved selection can outlive the archive if it was deleted through the log API.
 func (ctx *MsgContext) selectedForwardLog(state forwardLogState) (*model.LogInfo, error) {
 	if state.ID == 0 {
-		return nil, nil
+		return nil, service.ErrLogNotFound
 	}
 	log, err := service.LogGetByID(ctx.Dice.DBOperator, state.ID)
 	if errors.Is(err, service.ErrLogNotFound) || (err == nil && log.GroupID != service.ForwardLogGroup(ctx.Group.GroupID)) {
 		ctx.setForwardLog(0, false)
-		return nil, nil
+		return nil, service.ErrLogNotFound
 	}
 	return log, err
 }
@@ -186,14 +186,14 @@ func runLogFWCommand(ctx *MsgContext, msg *Message, sub, name string) (string, e
 	var log *model.LogInfo
 	if name == "" {
 		log, err = ctx.selectedForwardLog(state)
+		if errors.Is(err, service.ErrLogNotFound) {
+			return "当前没有选中的转发日志，请先使用 .logfw new [名称]。", nil
+		}
 	} else {
 		log, err = service.LogGetByGroupIDAndName(op, scope, name)
 	}
 	if err != nil {
 		return "", err
-	}
-	if log == nil {
-		return "当前没有选中的转发日志，请先使用 .logfw new [名称]。", nil
 	}
 	switch sub {
 	case "on":
@@ -256,11 +256,11 @@ func receiveLogFW(ep *EndPointInfo, msg *Message, id string, read func() ([]mode
 			return
 		}
 		log, err := ctx.selectedForwardLog(state)
-		if err != nil {
-			ctx.Dice.Logger.Errorf("读取转发日志失败: %v", err)
+		if errors.Is(err, service.ErrLogNotFound) {
 			return
 		}
-		if log == nil {
+		if err != nil {
+			ctx.Dice.Logger.Errorf("读取转发日志失败: %v", err)
 			return
 		}
 		items, err := read()
