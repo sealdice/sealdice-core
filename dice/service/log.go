@@ -469,10 +469,14 @@ func LogGetAllLines(operator engine2.DatabaseOperator, groupID string, logName s
 	var items []*model.LogOneItem
 
 	// 查询行数据
+	order := "time ASC"
+	if IsForwardLogGroup(groupID) {
+		order = "id ASC" // Match TXT export and keep the order of the forwarded nodes.
+	}
 	err = db.Model(&model.LogOneItem{}).
 		Select("id, nickname, im_userid, time, message, is_dice, command_id, command_info, raw_msg_id, user_uniform_id").
 		Where("log_id = ?", logID).
-		Order("time ASC").
+		Order(order).
 		Find(&items).Error
 
 	if err != nil {

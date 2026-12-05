@@ -1085,7 +1085,9 @@ func (pa *PlatformAdapterOfficialQQ) GroupAtMessageReceive(event *dto.WSPayload,
 	log := s.Parent.Logger
 	log.Debugf("official qq: 收到群聊消息：%v, %v", event, data)
 
-	s.Execute(pa.EndPoint, pa.groupMsgToStdMsg(event, data), false)
+	msg := pa.groupMsgToStdMsg(event, data)
+	pa.receiveOfficialLogFW(event, msg)
+	s.Execute(pa.EndPoint, msg, false)
 	return nil
 }
 
@@ -1136,6 +1138,7 @@ func (pa *PlatformAdapterOfficialQQ) GroupMessageReceive(event *dto.WSPayload, d
 	log.Debugf("official qq: 收到群聊普通消息：%v, %v", event, data)
 
 	msg := pa.groupNormalMsgToStdMsg(event, data)
+	pa.receiveOfficialLogFW(event, msg)
 	s.Execute(pa.EndPoint, msg, false)
 	return nil
 }
@@ -1188,6 +1191,7 @@ func (pa *PlatformAdapterOfficialQQ) C2CMessageReceiveFromEvent(payload *dto.WSP
 	log.Debugf("official qq: 收到单聊消息: %v", data)
 
 	msg := pa.c2cMsgToStdMsg(data)
+	pa.receiveOfficialLogFW(payload, msg)
 	s.Execute(pa.EndPoint, msg, false)
 	return nil
 }

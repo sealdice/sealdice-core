@@ -121,6 +121,8 @@ type GroupInfo struct {
 	LogCurName   string        `jsbind:"logCurName"   json:"logCurName"   yaml:"logCurFile"`
 	LogOn        bool          `jsbind:"logOn"        json:"logOn"        yaml:"logOn"`
 
+	logFWQueue logFWQueue
+
 	QuitMarkAutoClean   bool   `json:"-"                     yaml:"-"` // 自动清群 - 播报，即将自动退出群组
 	QuitMarkMaster      bool   `json:"-"                     yaml:"-"` // 骰主命令退群 - 播报，即将自动退出群组
 	RecentDiceSendTime  int64  `jsbind:"recentDiceSendTime"  json:"recentDiceSendTime"`

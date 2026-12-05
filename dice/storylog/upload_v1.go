@@ -110,8 +110,7 @@ func formatAndBackup(env *UploadEnv) (err error) {
 
 	var text strings.Builder
 	for _, i := range env.lines {
-		timeTxt := time.Unix(i.Time, 0).Format("2006-01-02 15:04:05")
-		fmt.Fprintf(&text, "%s(%v) %s\n%s\n\n", i.Nickname, i.IMUserID, timeTxt, i.Message)
+		text.WriteString(TextLine(env.GroupID, i.Nickname, i.IMUserID, i.Time, i.Message))
 	}
 
 	{

@@ -195,23 +195,19 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 		}
 		switch m.MessageScene {
 		case "group":
-			if m.Group != nil || m.GroupMember != nil {
-				msg.GroupID = FormatDiceIDQQGroup(strconv.FormatInt(m.Group.GroupId, 10))
-				msg.MessageType = "group"
+			msg.GroupID = FormatDiceIDQQGroup(strconv.FormatInt(m.PeerId, 10))
+			msg.MessageType = "group"
+			if m.Group != nil {
 				msg.GroupName = m.Group.Name
+			}
+			if m.GroupMember != nil {
 				msg.Sender.GroupRole = m.GroupMember.Role
 				msg.Sender.Nickname = m.GroupMember.Nickname
-			} else {
-				log.Warnf("Received group message without group info: %v", m)
-				return // 无法处理的消息
 			}
 		case "friend":
+			msg.MessageType = "private"
 			if m.Friend != nil {
-				msg.MessageType = "private"
 				msg.Sender.Nickname = m.Friend.Nickname
-			} else {
-				log.Warnf("Received friend message without friend info: %v", m)
-				return // 无法处理的消息
 			}
 		default:
 			return // 临时对话消息，不处理
@@ -219,6 +215,8 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 		if m.Segments != nil {
 			for _, segment := range m.Segments {
 				switch seg := segment.(type) {
+				case *milky.ForwardElement:
+					receiveLogFWID(pa.EndPoint, msg, pa, seg.ForwardID)
 				case *milky.TextElement:
 					log.Debugf(" Text: %s", seg.Text)
 					msg.Segment = append(msg.Segment, &message.TextElement{

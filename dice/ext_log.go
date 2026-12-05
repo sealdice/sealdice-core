@@ -218,7 +218,8 @@ func RegisterBuiltinExtLog(self *Dice) {
 .log list <群号> // 查看指定群的日志列表(无法取得日志时，找骰主做这个操作)
 .log masterget <群号> <日志名> // 重新上传日志，并获取链接(无法取得日志时，找骰主做这个操作)
 .log export <日志名> // 直接取得日志txt(服务出问题或有其他需要时使用)
-.log export <日志名> <邮箱地址> // 通过邮件取得日志txt，多个邮箱用空格隔开`
+.log export <日志名> <邮箱地址> // 通过邮件取得日志txt，多个邮箱用空格隔开
+.logfw help//合并转发消息录入`
 
 	// const txtLogTip = "若未出现线上日志地址，可换时间获取，或联系骰主在data/default/log-exports路径下取出日志\n文件名: 群号_日志名_随机数.zip\n注意此文件log end/get后才会生成"
 
@@ -1105,11 +1106,12 @@ func RegisterBuiltinExtLog(self *Dice) {
 		},
 		GetDescText: GetExtensionDesc,
 		CmdMap: CmdMapCls{
-			"log":  cmdLog,
-			"stat": cmdStat,
-			"hiy":  cmdStat,
-			"ob":   cmdOb,
-			"sn":   cmdSn,
+			"log":   cmdLog,
+			"logfw": newLogFWCommand(),
+			"stat":  cmdStat,
+			"hiy":   cmdStat,
+			"ob":    cmdOb,
+			"sn":    cmdSn,
 		},
 	})
 }
@@ -1242,8 +1244,7 @@ func GetLogTxt(ctx *MsgContext, groupID string, logName string, fileNamePrefix s
 
 				// 写入当前批次的数据
 				for _, line := range cursorLines {
-					timeTxt := time.Unix(line.Time, 0).Format("2006-01-02 15:04:05")
-					text := fmt.Sprintf("%s(%v) %s\n%s\n\n", line.Nickname, line.IMUserID, timeTxt, line.Message)
+					text := storylog.TextLine(groupID, line.Nickname, line.IMUserID, line.Time, line.Message)
 					if _, err = tempLog.WriteString(text); err != nil {
 						resultCh <- fmt.Errorf("写入日志导出临时文件失败: %w", err)
 						return

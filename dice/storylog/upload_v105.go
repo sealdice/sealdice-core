@@ -71,8 +71,7 @@ func GetLogTxtAndParquetFile(env UploadEnv) (*os.File, *bytes.Buffer, error) {
 
 				// 写入当前批次的数据
 				for _, line := range cursorLines {
-					timeTxt := time.Unix(line.Time, 0).Format("2006-01-02 15:04:05")
-					text := fmt.Sprintf("%s(%v) %s\n%s\n\n", line.Nickname, line.IMUserID, timeTxt, line.Message)
+					text := TextLine(env.GroupID, line.Nickname, line.IMUserID, line.Time, line.Message)
 					if _, err0 = tempLog.WriteString(text); err0 != nil {
 						resultCh <- fmt.Errorf("写入日志导出临时文件失败: %w", err0)
 						return

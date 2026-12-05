@@ -15,11 +15,20 @@ import (
 
 	"go.uber.org/zap"
 
+	"sealdice-core/dice/service"
 	"sealdice-core/model"
 	"sealdice-core/utils/dboperator/engine"
 )
 
 const cachedLogProbeTimeout = 3 * time.Second
+
+// TextLine omits empty account brackets for forward nodes that only carry a display name.
+func TextLine(groupID, nickname, account string, timestamp int64, body string) string {
+	if account != "" || !service.IsForwardLogGroup(groupID) {
+		nickname += "(" + account + ")"
+	}
+	return nickname + " " + time.Unix(timestamp, 0).Format(time.DateTime) + "\n" + body + "\n\n"
+}
 
 type cachedLogProbeResult uint8
 

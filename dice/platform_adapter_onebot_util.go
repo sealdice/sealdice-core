@@ -93,6 +93,7 @@ func (p *PlatformAdapterOnebot) onOnebotMessageEvent(ep *evsocket.EventPayload) 
 		session.Parent.Parent.UserNameCache.Store(msg.Sender.UserID, &GroupNameCacheItem{Name: msg.Sender.Nickname, time: time.Now().Unix()})
 	}
 
+	receiveOneBotLogFW(p.EndPoint, msg, p, gjson.GetBytes(ep.Data, "message"))
 	session.ExecuteNew(p.EndPoint, msg)
 }
 
@@ -853,16 +854,18 @@ func string2array(parseContent gjson.Result) (gjson.Result, error) {
 		if match[1] != "" {
 			// 处理CQ码
 			cqCode := match[1]
-			cqType := strings.TrimPrefix(strings.Split(cqCode, ",")[0], "[CQ:")
-			cqType = strings.TrimSuffix(cqType, "]")
+			cqType, args, _ := strings.Cut(cqCode[len("[CQ:"):len(cqCode)-1], ",")
 
 			// 解析CQ码参数
 			params := make(map[string]string)
-			paramPairs := strings.Split(strings.TrimSuffix(strings.Split(cqCode, ",")[1], "]"), ",")
+			paramPairs := strings.Split(args, ",")
 			for _, pair := range paramPairs {
 				kv := strings.SplitN(pair, "=", 2)
 				if len(kv) == 2 {
 					params[kv[0]] = kv[1]
+					if cqType == "forward" {
+						params[kv[0]] = message.UnescapeCQParam(kv[1])
+					}
 				}
 			}
 
