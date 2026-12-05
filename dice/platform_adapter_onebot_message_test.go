@@ -2,6 +2,7 @@
 package dice
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -9,6 +10,34 @@ import (
 
 	"sealdice-core/message"
 )
+
+func TestGocqLocalAssetConversion(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, dir)
+	}
+	const name = "card #1.png"
+	if err := os.WriteFile(name, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileURL, err := message.ResolveLocalFileURL(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"[图:" + name + "]", "[CQ:image,file=" + fileURL + "]"},
+		{"[CQ:image,file=" + name + "]", "[CQ:image,file=" + fileURL + "]"},
+		{"[图:missing.png]", "[找不到图片/文件]"},
+		{"[CQ:image,file=missing.png]", "[CQ码找不到文件]"},
+		{"[图:" + dir + "-other.png]", "[图片/文件指向的不是当前程序目录或临时文件目录，已禁止]"},
+		{"[CQ:image,file=" + dir + "-other.png]", "[CQ码读取的不是当前目录文件或临时文件，可能是恶意行为，已禁止]"},
+	} {
+		if got := textAssetsConvert(tc.input); got != tc.want {
+			t.Errorf("textAssetsConvert(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
 
 func TestConvertSealMsgToMessageChainUsesFileElementURL(t *testing.T) {
 	fileURL := "file:///absolute/path/document.txt"

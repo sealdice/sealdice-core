@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -824,29 +823,16 @@ func textAssetsConvert(s string) string {
 				return cq.Compile()
 			}
 
-			afn, err := filepath.Abs(fn)
-			if err != nil {
-				return text // 不是文件路径，不管
-			}
-			cwd, _ := os.Getwd()
-			if !strings.HasPrefix(afn, cwd) && !strings.HasPrefix(afn, os.TempDir()) {
-				return "[图片/文件指向的不是当前程序目录或临时文件目录，已禁止]"
-			}
-
-			if _, err := os.Stat(afn); errors.Is(err, os.ErrNotExist) {
+			fileURL, err := message.ResolveLocalFileURL(fn)
+			if errors.Is(err, os.ErrNotExist) {
 				return "[找不到图片/文件]"
 			}
-			// 这里使用绝对路径，windows上gocqhttp会裁掉一个斜杠，所以我这里加一个
-			if runtime.GOOS == `windows` {
-				afn = "/" + afn
-			}
-			u := url.URL{
-				Scheme: "file",
-				Path:   filepath.ToSlash(afn),
+			if err != nil {
+				return "[图片/文件指向的不是当前程序目录或临时文件目录，已禁止]"
 			}
 			cq := CQCommand{
 				Type: cqType,
-				Args: map[string]string{"file": EscapeComma(u.String())},
+				Args: map[string]string{"file": EscapeComma(fileURL)},
 			}
 			return cq.Compile()
 		}
@@ -874,28 +860,14 @@ func textAssetsConvert(s string) string {
 				return
 			}
 
-			afn, err := filepath.Abs(fn)
-			if err != nil {
-				return // 不是文件路径，不管
-			}
-			cwd, _ := os.Getwd()
-
-			if strings.HasPrefix(afn, cwd) || strings.HasPrefix(afn, os.TempDir()) {
-				if _, err := os.Stat(afn); errors.Is(err, os.ErrNotExist) {
-					cq.Overwrite = "[CQ码找不到文件]"
-				} else {
-					// 这里使用绝对路径，windows上gocqhttp会裁掉一个斜杠，所以我这里加一个
-					if runtime.GOOS == `windows` {
-						afn = "/" + afn
-					}
-					u := url.URL{
-						Scheme: "file",
-						Path:   filepath.ToSlash(afn),
-					}
-					cq.Args["file"] = EscapeComma(u.String())
-				}
-			} else {
+			fileURL, err := message.ResolveLocalFileURL(fn)
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				cq.Overwrite = "[CQ码找不到文件]"
+			case err != nil:
 				cq.Overwrite = "[CQ码读取的不是当前目录文件或临时文件，可能是恶意行为，已禁止]"
+			default:
+				cq.Args["file"] = EscapeComma(fileURL)
 			}
 		}
 		//}

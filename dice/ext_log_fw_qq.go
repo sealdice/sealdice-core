@@ -30,7 +30,7 @@ func (pa *PlatformAdapterMilky) requestLogFW(action string, params map[string]an
 	session, parent := pa.IntentSession, pa.sessionContext
 	pa.lifecycleMu.Unlock()
 	if session == nil || parent == nil {
-		return nil, errors.New("Milky 连接不可用")
+		return nil, errors.New("当前 Milky 连接不可用")
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
