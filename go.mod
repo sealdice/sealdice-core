@@ -1,6 +1,6 @@
 module sealdice-core
 
-go 1.25.14
+go 1.27.4
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
