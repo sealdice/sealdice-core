@@ -2,6 +2,7 @@
 package dice
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,15 +10,40 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	milky "github.com/Szzrain/Milky-go-sdk"
 	"github.com/gorilla/websocket"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"gopkg.in/yaml.v3"
 
 	"sealdice-core/model"
+	"sealdice-core/utils/procs"
 )
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) Sync() error {
+	return nil
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func TestMilkyReconnectMessageStillValidatesAccount(t *testing.T) {
 	for _, uin := range []int64{10010, 20020} {
@@ -154,63 +180,100 @@ func TestMilkyInitialRecoveryPersistsIdentity(t *testing.T) {
 	}
 }
 
-func TestMilkyExpiredQRCodeReportsFailure(t *testing.T) {
-	clientSource, err := filepath.Abs("testdata/milky-client/main.go")
-	if err != nil {
-		t.Fatal(err)
+var (
+	testMilkyClientOnce sync.Once
+	testMilkyClientData []byte
+	errTestMilkyClient  error
+)
+
+func loadTestMilkyClientBinary(t *testing.T) []byte {
+	t.Helper()
+	testMilkyClientOnce.Do(func() {
+		clientSource, err := filepath.Abs("testdata/milky-client/main.go")
+		if err != nil {
+			errTestMilkyClient = err
+			return
+		}
+		executable := filepath.Join(t.TempDir(), "client")
+		if runtime.GOOS == "windows" {
+			executable += ".exe"
+		}
+		if output, buildErr := exec.Command("go", "build", "-o", executable, clientSource).CombinedOutput(); buildErr != nil {
+			errTestMilkyClient = fmt.Errorf("build test client: %w\n%s", buildErr, output)
+			return
+		}
+		testMilkyClientData, errTestMilkyClient = os.ReadFile(executable)
+	})
+	if errTestMilkyClient != nil {
+		t.Fatal(errTestMilkyClient)
 	}
+	return testMilkyClientData
+}
+
+func startTestMilkyBuiltin(t *testing.T, mode string) (*Dice, *PlatformAdapterMilky, *procs.Process, chan struct{}) {
+	t.Helper()
+	clientData := loadTestMilkyClientBinary(t)
 	clientDir := t.TempDir()
-	executable := filepath.Join(clientDir, "client")
-	if runtime.GOOS == "windows" {
-		executable += ".exe"
-	}
-	if output, buildErr := exec.CommandContext(t.Context(), "go", "build", "-o", executable, clientSource).CombinedOutput(); buildErr != nil {
-		t.Fatalf("build test client: %v\n%s", buildErr, output)
-	}
-	clientData, err := os.ReadFile(executable)
-	if err != nil {
+	milkyDir := filepath.Join(clientDir, "milky")
+	if err := os.Mkdir(milkyDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(clientDir, "milky"), 0o755); err != nil {
+	name := mode
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(milkyDir, name), clientData, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(clientDir)
+
+	db := newMilkyPersistenceDB(t)
+	d, pa := newMilkyStartupTestAdapter(t, mode)
+	d.Parent = &DiceManager{}
+	d.DBOperator = db
+	d.ImSession.EndPoints = []*EndPointInfo{pa.EndPoint}
+	ServeMilkyBuiltIn(d, pa.EndPoint)
+	t.Cleanup(func() { BuiltinMilkyClientKill(d, pa.EndPoint) })
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pa.lifecycleMu.Lock()
+		process, done := pa.MilkyProcess, pa.processDone
+		pa.lifecycleMu.Unlock()
+		if process != nil {
+			return d, pa, process, done
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("test client did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func installTestZapLogger(t *testing.T) *syncLogBuffer {
+	t.Helper()
+	buf := &syncLogBuffer{}
+	encoderCfg := zap.NewProductionEncoderConfig()
+	encoderCfg.EncodeTime = zapcore.ISO8601TimeEncoder
+	encoderCfg.EncodeLevel = zapcore.CapitalLevelEncoder
+	core := zapcore.NewCore(zapcore.NewConsoleEncoder(encoderCfg), buf, zapcore.DebugLevel)
+	testLogger := zap.New(core, zap.AddCaller(), zap.AddStacktrace(zap.ErrorLevel))
+	restore := zap.ReplaceGlobals(testLogger)
+	t.Cleanup(restore)
+	return buf
+}
+
+func TestMilkyExpiredQRCodeReportsFailure(t *testing.T) {
 	for _, mode := range []string{"yogurt", "lagrangeV2"} {
 		t.Run(mode, func(t *testing.T) {
-			name := mode
-			if runtime.GOOS == "windows" {
-				name += ".exe"
-			}
-			if err := os.WriteFile(filepath.Join(clientDir, "milky", name), clientData, 0o755); err != nil {
+			d, pa, process, done := startTestMilkyBuiltin(t, mode)
+			if _, err := fmt.Fprintln(process.StdIn, "expire"); err != nil {
 				t.Fatal(err)
 			}
-			db := newMilkyPersistenceDB(t)
-			d, pa := newMilkyStartupTestAdapter(t, mode)
-			d.Parent = &DiceManager{}
-			d.DBOperator = db
-			d.ImSession.EndPoints = []*EndPointInfo{pa.EndPoint}
-			ServeMilkyBuiltIn(d, pa.EndPoint)
-			t.Cleanup(func() { BuiltinMilkyClientKill(d, pa.EndPoint) })
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				pa.lifecycleMu.Lock()
-				process, done := pa.MilkyProcess, pa.processDone
-				pa.lifecycleMu.Unlock()
-				if process != nil {
-					if _, err := fmt.Fprintln(process.StdIn, "expire"); err != nil {
-						t.Fatal(err)
-					}
-					select {
-					case <-done:
-					case <-time.After(5 * time.Second):
-						t.Fatal("expired client did not exit")
-					}
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("test client did not start")
-				}
-				time.Sleep(time.Millisecond)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("expired client did not exit")
 			}
 			assertMilkyState(t, pa, StateConnectionFailed)
 			if pa.BuiltInLoginState != MilkyLoginStateFailed || pa.MilkyProcess != nil || pa.sessionActive {
@@ -220,5 +283,85 @@ func TestMilkyExpiredQRCodeReportsFailure(t *testing.T) {
 				t.Fatalf("saved endpoint state = %v, want failed", ep.State)
 			}
 		})
+	}
+}
+
+func TestMilkyYogurtQRCodeExpiryLogsCleanly(t *testing.T) {
+	for _, cmd := range []string{"expire-yogurt", "expire-yogurt-stderr-only", "expire-yogurt-exit"} {
+		t.Run(cmd, func(t *testing.T) {
+			logBuf := installTestZapLogger(t)
+			d, pa, process, done := startTestMilkyBuiltin(t, "yogurt")
+			if _, err := fmt.Fprintln(process.StdIn, cmd); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("expired yogurt client did not exit")
+			}
+
+			assertMilkyState(t, pa, StateConnectionFailed)
+			if ep := readMilkySavedEndpoint(t, d); ep.State != StateConnectionFailed {
+				t.Fatalf("saved endpoint state = %v, want failed", ep.State)
+			}
+			logs := logBuf.String()
+			if count := strings.Count(logs, "Milky 二维码过期，登录失败"); count != 1 {
+				t.Fatalf("expected 1 qr expiry log, got %d:\n%s", count, logs)
+			}
+			if !strings.Contains(logs, "Milky 进程已停止（二维码过期）") {
+				t.Fatalf("expected clean stop log after qr expiry:\n%s", logs)
+			}
+			for _, forbidden := range []string{
+				"Milky 进程异常退出",
+				"\tERROR\t",
+				"Uncaught Kotlin exception:",
+				"kotlin.IllegalStateException",
+				"invokeSuspend",
+				"sealdice-core/utils/procs",
+			} {
+				if strings.Contains(logs, forbidden) {
+					t.Fatalf("unexpected %q in logs:\n%s", forbidden, logs)
+				}
+			}
+		})
+	}
+}
+
+func TestMilkyBuiltinStderrOmitsGoStacktrace(t *testing.T) {
+	logBuf := installTestZapLogger(t)
+	d, pa, process, _ := startTestMilkyBuiltin(t, "yogurt")
+	if _, err := fmt.Fprintln(process.StdIn, "stderr-error"); err != nil {
+		t.Fatal(err)
+	}
+
+	waitDeadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logBuf.String(), "Milky Internal: real stderr failure line 2") {
+		if time.Now().After(waitDeadline) {
+			t.Fatalf("stderr lines were not logged:\n%s", logBuf.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	BuiltinMilkyClientKill(d, pa.EndPoint)
+
+	logs := logBuf.String()
+	for _, required := range []string{
+		"\tERROR\t",
+		"Milky Internal: real stderr failure line 1",
+		"Milky Internal: real stderr failure line 2",
+		"Milky 进程已停止",
+	} {
+		if !strings.Contains(logs, required) {
+			t.Fatalf("expected %q in logs:\n%s", required, logs)
+		}
+	}
+	for _, forbidden := range []string{
+		"sealdice-core/utils/procs",
+		"ServeMilkyBuiltIn",
+		"Milky 进程异常退出",
+	} {
+		if strings.Contains(logs, forbidden) {
+			t.Fatalf("unexpected %q in logs:\n%s", forbidden, logs)
+		}
 	}
 }

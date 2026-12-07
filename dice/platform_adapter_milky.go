@@ -37,18 +37,42 @@ type PlatformAdapterMilky struct {
 	BuiltInLoginState MilkyLoginState `json:"loginState" yaml:"-"`
 	QrCodeData        []byte          `json:"-"                          yaml:"-"`
 
-	lifecycleMu        sync.Mutex
-	sessionActive      bool
-	sessionReady       bool
-	accountOffline     bool
-	offlineGeneration  uint64
-	transportConnected bool
-	sessionOpened      bool
-	sessionWake        chan struct{}
-	sessionContext     context.Context
-	sessionCancel      context.CancelFunc
-	processGeneration  uint64
-	processDone        chan struct{}
+	lifecycleMu          sync.Mutex
+	sessionActive        bool
+	sessionReady         bool
+	accountOffline       bool
+	offlineGeneration    uint64
+	transportConnected   bool
+	sessionOpened        bool
+	sessionWake          chan struct{}
+	sessionContext       context.Context
+	sessionCancel        context.CancelFunc
+	processGeneration    uint64
+	processDone          chan struct{}
+	processQRCodeExpired bool
+}
+
+// MarshalYAML 仅序列化配置字段，避免 yaml.v3 通过反射值拷贝读取内嵌的 lifecycleMu 产生数据竞态。
+func (pa *PlatformAdapterMilky) MarshalYAML() (any, error) {
+	if pa == nil {
+		return nil, nil //nolint:nilnil // yaml.Marshaler encodes nil as YAML null
+	}
+	type persistedMilkyAdapter struct {
+		WsGateway           string `yaml:"ws_gateway"`
+		RestGateway         string `yaml:"rest_gateway"`
+		Token               string `yaml:"token"`
+		IgnoreFriendRequest bool   `yaml:"ignore_friend_request"`
+		BuiltInMode         string `yaml:"built_in_mode"`
+	}
+	pa.lifecycleMu.Lock()
+	defer pa.lifecycleMu.Unlock()
+	return persistedMilkyAdapter{
+		WsGateway:           pa.WsGateway,
+		RestGateway:         pa.RestGateway,
+		Token:               pa.Token,
+		IgnoreFriendRequest: pa.IgnoreFriendRequest,
+		BuiltInMode:         pa.BuiltInMode,
+	}, nil
 }
 
 type MilkyLoginState int64
