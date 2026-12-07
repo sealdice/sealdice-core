@@ -170,7 +170,7 @@ func runLogFWCommand(ctx *MsgContext, msg *Message, sub, name string) (string, e
 	}
 	if sub == "new" {
 		if name == "" {
-			name = time.Now().Format("log-20060102-150405")
+			name = time.Now().Format("log-20060102-150405-") + utils.NewID()
 		}
 		id, err := service.ResetForwardLog(op, groupID, name)
 		if err != nil {

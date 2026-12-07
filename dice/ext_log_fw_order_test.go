@@ -4,6 +4,7 @@ package dice
 import (
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 
 	"sealdice-core/dice/service"
 	"sealdice-core/model"
@@ -48,6 +49,40 @@ type logFWTestAdapter struct{ *mockPlatformAdapter }
 
 func (*logFWTestAdapter) requestLogFW(string, map[string]any) ([]byte, error) {
 	panic("unexpected platform request")
+}
+
+func TestLogFWUnnamedNewInSameSecond(t *testing.T) {
+	op := newLogAliasTestDB(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := &MsgContext{
+			Dice:     &Dice{DBOperator: op},
+			Group:    &GroupInfo{GroupID: "QQ-Group:10001"},
+			EndPoint: &EndPointInfo{Adapter: &logFWTestAdapter{}},
+		}
+		newArchive := func() *model.LogInfo {
+			t.Helper()
+			if _, err := runLogFWCommand(ctx, &Message{}, "new", ""); err != nil {
+				t.Fatal(err)
+			}
+			log, err := service.LogGetByID(op, ctx.Group.forwardLog.Load().ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return log
+		}
+
+		first := newArchive()
+		if err := service.AppendForwardLog(op, first, "forward-1", []model.LogOneItem{{Message: "first"}}); err != nil {
+			t.Fatal(err)
+		}
+		if second := newArchive(); second.Name == first.Name {
+			t.Errorf("both unnamed commands selected %q", first.Name)
+		}
+		rows, err := service.ForwardLogGetAllLines(op, first.GroupID, first.Name)
+		if err != nil || len(rows) != 1 || rows[0].Message != "first" {
+			t.Fatalf("first archive %q: got %v, err %v", first.Name, rows, err)
+		}
+	})
 }
 
 func TestLogFWCommandArrivalOrder(t *testing.T) {
