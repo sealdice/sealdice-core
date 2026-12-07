@@ -121,6 +121,9 @@ type GroupInfo struct {
 	LogCurName   string        `jsbind:"logCurName"   json:"logCurName"   yaml:"logCurFile"`
 	LogOn        bool          `jsbind:"logOn"        json:"logOn"        yaml:"logOn"`
 
+	logFWQueue logFWQueue
+	forwardLog atomic.Pointer[forwardLogState]
+
 	QuitMarkAutoClean   bool   `json:"-"                     yaml:"-"` // 自动清群 - 播报，即将自动退出群组
 	QuitMarkMaster      bool   `json:"-"                     yaml:"-"` // 骰主命令退群 - 播报，即将自动退出群组
 	RecentDiceSendTime  int64  `jsbind:"recentDiceSendTime"  json:"recentDiceSendTime"`
@@ -289,12 +292,14 @@ type groupInfoAlias GroupInfo
 // 由于 activatedExtList 是私有字段，需要通过此结构体处理
 type groupInfoJSON struct {
 	*groupInfoAlias
-	ActivatedExtList []*ExtInfo `json:"activatedExtList"`
+	ForwardLog       *forwardLogState `json:"forwardLog,omitempty"`
+	ActivatedExtList []*ExtInfo       `json:"activatedExtList"`
 }
 
 // groupInfoDecodeJSON 在同一次解码中读取群信息和扩展名，避免构造完整 ExtInfo 占位对象。
 type groupInfoDecodeJSON struct {
 	*groupInfoAlias
+	ForwardLog       *forwardLogState `json:"forwardLog"`
 	ActivatedExtList []struct {
 		Name string `json:"name"`
 	} `json:"activatedExtList"`
@@ -318,6 +323,7 @@ func (g *GroupInfo) MarshalJSON() ([]byte, error) {
 
 	return json.Marshal(&groupInfoJSON{
 		groupInfoAlias:   (*groupInfoAlias)(g),
+		ForwardLog:       g.forwardLog.Load(),
 		ActivatedExtList: filteredList,
 	})
 }
@@ -330,6 +336,7 @@ func (g *GroupInfo) UnmarshalJSON(data []byte) error {
 	if err := groupInfoJSONDecoder.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
+	g.forwardLog.Store(decoded.ForwardLog)
 
 	var list []*ExtInfo
 	for _, ref := range decoded.ActivatedExtList {
@@ -894,6 +901,7 @@ type MsgContext struct {
 
 	// officialQQNameCardLine 是本条发送中仅用于展示的名片前缀，日志等记录场景需要将其去掉。
 	officialQQNameCardLine string
+	logFWCommandQueued     bool
 
 	deckDepth           int                                         // 抽牌递归深度
 	DeckPools           map[*DeckInfo]map[string]*ShuffleRandomPool // 不放回抽取的缓存
@@ -1281,11 +1289,7 @@ func (s *IMSession) Execute(ep *EndPointInfo, msg *Message, runInSync bool) {
 
 				ep.TriggerCommand(mctx, msg, cmdArgs)
 			}
-			if runInSync {
-				f()
-			} else {
-				d.runMessageTask(f)
-			}
+			mctx.runCommandTask(cmdArgs, runInSync, f)
 		} else {
 			if mctx.PrivilegeLevel == -30 {
 				// 黑名单用户
@@ -1589,7 +1593,7 @@ func (s *IMSession) ExecuteNew(ep *EndPointInfo, msg *Message) {
 	// Note(Szzrain): 赋值临时变量，不然有些地方没法用
 	SetTempVars(mctx, msg.Sender.Nickname)
 	if cmdArgs != nil {
-		d.runMessageTask(func() { s.PreTriggerCommand(mctx, msg, cmdArgs) })
+		mctx.runCommandTask(cmdArgs, false, func() { s.PreTriggerCommand(mctx, msg, cmdArgs) })
 	} else {
 		// if cmdArgs == nil will execute this block
 		if mctx.PrivilegeLevel == -30 {
