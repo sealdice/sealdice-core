@@ -31,6 +31,18 @@ func jsExec(c echo.Context) error {
 		})
 		return resp
 	}
+	if myDice.IsJsStartupSkipped() {
+		return c.JSON(200, map[string]interface{}{
+			"result": false,
+			"err":    "本次启动已通过 --skip-js 跳过 JS 自动加载，请先在 JS 管理页点击「重载 JS」初始化运行环境",
+		})
+	}
+	if myDice.ExtLoopManager == nil || myDice.JsPrinter == nil {
+		return c.JSON(200, map[string]interface{}{
+			"result": false,
+			"err":    "JS运行时未就绪",
+		})
+	}
 
 	v := struct {
 		Value string `json:"value"`
@@ -42,6 +54,12 @@ func jsExec(c echo.Context) error {
 
 	source := "(function(exports, require, module) {" + v.Value + "\n})()"
 	loop := myDice.ExtLoopManager.GetWebLoop()
+	if loop == nil {
+		return c.JSON(200, map[string]interface{}{
+			"result": false,
+			"err":    "JS运行时未就绪",
+		})
+	}
 	waitRun := make(chan int, 1)
 
 	var ret goja.Value
@@ -84,7 +102,7 @@ func jsGetRecord(c echo.Context) error {
 	if !doAuth(c) {
 		return c.JSON(http.StatusForbidden, nil)
 	}
-	if !myDice.Config.JsEnable {
+	if !myDice.Config.JsEnable || myDice.IsJsStartupSkipped() || myDice.JsPrinter == nil {
 		resp := c.JSON(200, map[string]interface{}{
 			"outputs": []string{},
 		})
@@ -121,11 +139,8 @@ func jsDelete(c echo.Context) error {
 	err := c.Bind(&v)
 
 	if err == nil && v.Filename != "" {
-		for _, js := range myDice.JsScriptList {
-			if js.Filename == v.Filename {
-				dice.JsDelete(myDice, js)
-				break
-			}
+		if js := myDice.JsFindScriptByFilename(v.Filename); js != nil {
+			dice.JsDelete(myDice, js)
 		}
 	}
 
@@ -212,11 +227,12 @@ func jsList(c echo.Context) error {
 		dice.JsScriptInfo
 		BuiltinUpdated bool `json:"builtinUpdated"`
 	}
-	scripts := make([]*script, 0, len(myDice.JsScriptList))
-	for _, info := range myDice.JsScriptList {
+	scriptList, builtinDigests := myDice.JsScriptListSnapshot()
+	scripts := make([]*script, 0, len(scriptList))
+	for _, info := range scriptList {
 		temp := script{
-			JsScriptInfo:   *info,
-			BuiltinUpdated: info.Builtin && !myDice.JsBuiltinDigestSet[info.Digest],
+			JsScriptInfo:   info,
+			BuiltinUpdated: info.Builtin && !builtinDigests[info.Digest],
 		}
 		scripts = append(scripts, &temp)
 	}
@@ -312,20 +328,18 @@ func jsCheckUpdate(c echo.Context) error {
 	err := c.Bind(&v)
 
 	if err == nil && v.Filename != "" {
-		for _, jsScript := range myDice.JsScriptList {
-			if jsScript.Filename == v.Filename {
-				oldJs, newJs, tempFileName, errUpdate := myDice.JsCheckUpdate(jsScript)
-				if errUpdate != nil {
-					return Error(&c, errUpdate.Error(), Response{})
-				}
-				return Success(&c, Response{
-					"old":          oldJs,
-					"new":          newJs,
-					"format":       "javascript",
-					"filename":     jsScript.Filename,
-					"tempFileName": tempFileName,
-				})
+		if jsScript := myDice.JsFindScriptByFilename(v.Filename); jsScript != nil {
+			oldJs, newJs, tempFileName, errUpdate := myDice.JsCheckUpdate(jsScript)
+			if errUpdate != nil {
+				return Error(&c, errUpdate.Error(), Response{})
 			}
+			return Success(&c, Response{
+				"old":          oldJs,
+				"new":          newJs,
+				"format":       "javascript",
+				"filename":     jsScript.Filename,
+				"tempFileName": tempFileName,
+			})
 		}
 		return Error(&c, "未找到脚本", Response{})
 	}
@@ -350,15 +364,12 @@ func jsUpdate(c echo.Context) error {
 	err := c.Bind(&v)
 
 	if err == nil && v.Filename != "" {
-		for _, jsScript := range myDice.JsScriptList {
-			if jsScript.Filename == v.Filename {
-				err = myDice.JsUpdate(jsScript, v.TempFileName)
-				if err != nil {
-					return Error(&c, err.Error(), Response{})
-				}
-				myDice.MarkModified()
-				break
+		if jsScript := myDice.JsFindScriptByFilename(v.Filename); jsScript != nil {
+			err = myDice.JsUpdate(jsScript, v.TempFileName)
+			if err != nil {
+				return Error(&c, err.Error(), Response{})
 			}
+			myDice.MarkModified()
 		}
 	}
 	return Success(&c, Response{})

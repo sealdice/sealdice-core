@@ -50,8 +50,9 @@ func findStorageExtensionByScript(d *dice.Dice, name string) *dice.ExtInfo {
 	if name == "" {
 		return nil
 	}
-	for _, script := range d.JsScriptList {
-		if script == nil || (script.Name != name && script.Filename != name) {
+	scripts, _ := d.JsScriptListSnapshot()
+	for _, script := range scripts {
+		if script.Name != name && script.Filename != name {
 			continue
 		}
 		var found *dice.ExtInfo
@@ -60,7 +61,9 @@ func findStorageExtensionByScript(d *dice.Dice, name string) *dice.ExtInfo {
 				return true
 			}
 			realExt := ext.GetRealExt()
-			if realExt != nil && realExt.Source == script {
+			if realExt != nil && realExt.Source != nil &&
+				realExt.Source.Filename == script.Filename &&
+				realExt.Source.Name == script.Name {
 				found = realExt
 				return false
 			}

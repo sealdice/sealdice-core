@@ -1,15 +1,22 @@
 package dice //nolint:testpackage
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+
+	"sealdice-core/dice/service"
+	"sealdice-core/model"
 )
 
 func newStartupSkipTestDice(t *testing.T, skipOnStartup bool) *Dice {
 	t.Helper()
 	t.Chdir(t.TempDir())
 	d := newJSInitTestDice(t)
+	d.Parent = &DiceManager{Dice: d}
 	d.SkipJSOnStartup = skipOnStartup
 	d.Config = NewConfig(nil)
 	d.Config.JsEnable = true
@@ -61,9 +68,25 @@ while (true) {}
 		t.Fatalf("write pre_disabled.js: %v", err)
 	}
 
+	// 启动前在数据库中预置已开启 good-startup-ext 的群组记录，验证 --skip-js 下 loadGroups 不会丢失偏好。
+	dbOperator, err := newMockDatabaseOperator(filepath.Join(d.BaseConfig.DataDir, "data.db"))
+	if err != nil {
+		t.Fatalf("open mock db: %v", err)
+	}
+	t.Cleanup(dbOperator.Close)
+	if err := dbOperator.db.AutoMigrate(&model.GroupInfo{}); err != nil {
+		t.Fatalf("automigrate group_info: %v", err)
+	}
+	seededGroupJSON := []byte(`{"groupId":"QQ-Group:10001","activatedExtList":[{"name":"good-startup-ext","version":"1.0.0"}]}`)
+	if err := service.GroupInfoSave(dbOperator, "QQ-Group:10001", 1, seededGroupJSON); err != nil {
+		t.Fatalf("seed group_info: %v", err)
+	}
+	d.DBOperator = dbOperator
+
 	// 启动路径在存在死循环脚本时应立即完成，不启动 EventLoop。
 	d.initJsRuntimeForStartup()
 	d.loadJsScriptsForStartup()
+	d.loadGroups()
 
 	if !d.IsJsStartupSkipped() {
 		t.Fatal("expected IsJsStartupSkipped() to be true")
@@ -95,11 +118,28 @@ while (true) {}
 		t.Fatalf("unexpected discovered enable states: %+v", enableByName)
 	}
 
-	// 验证群组已有扩展偏好在未加载 JS 扩展时不会丢失。
-	group := &GroupInfo{GroupID: "QQ-Group:10001"}
-	group.SetActivatedExtList([]*ExtInfo{{Name: "good-startup-ext", IsJsExt: true}}, d)
-	if len(group.GetActivatedExtList(d)) == 0 {
-		t.Fatal("expected existing group extension preference preserved while JS is skipped")
+	// 验证从数据库 loadGroups 加载的群组扩展偏好在 --skip-js 期间保留占位、不会被丢弃。
+	group, ok := d.ImSession.ServiceAtNew.Load("QQ-Group:10001")
+	if !ok || group == nil {
+		t.Fatal("expected seeded group QQ-Group:10001 loaded by loadGroups")
+	}
+	activatedWhileSkipped := group.GetActivatedExtList(d)
+	foundPlaceholder := false
+	for _, ext := range activatedWhileSkipped {
+		if ext != nil && ext.Name == "good-startup-ext" {
+			foundPlaceholder = true
+			break
+		}
+	}
+	if !foundPlaceholder {
+		t.Fatalf("expected good-startup-ext preserved during startup skip, got %+v", activatedWhileSkipped)
+	}
+	marshaledWhileSkipped, err := json.Marshal(group)
+	if err != nil {
+		t.Fatalf("marshal group while skipped: %v", err)
+	}
+	if !strings.Contains(string(marshaledWhileSkipped), `"name":"good-startup-ext"`) {
+		t.Fatalf("expected persisted group JSON to retain good-startup-ext, got %s", string(marshaledWhileSkipped))
 	}
 
 	// 骰主在管理页手动禁用问题脚本并执行重载，应恢复正常 JS 运行环境并清除跳过标记。
@@ -117,6 +157,23 @@ while (true) {}
 	}
 	if !d.Config.DisabledJsScripts["HangStartup"] {
 		t.Fatal("expected HangStartup persisted in DisabledJsScripts after explicit JsDisable")
+	}
+
+	// 重载后下一次群消息同步应将占位条目重新解析为真实的 JS 扩展 wrapper。
+	group.SyncExtensionsOnMessage(d)
+	wrapper, ok := d.ExtRegistry.Load("good-startup-ext")
+	if !ok || wrapper == nil {
+		t.Fatal("expected good-startup-ext wrapper registered in ExtRegistry")
+	}
+	rebound := false
+	for _, ext := range group.GetActivatedExtListRaw() {
+		if ext == wrapper {
+			rebound = true
+			break
+		}
+	}
+	if !rebound {
+		t.Fatal("expected good-startup-ext placeholder re-bound to live wrapper after JsReload")
 	}
 }
 
@@ -182,4 +239,90 @@ func TestDiceManagerPropagatesSkipJSOnStartupToDice(t *testing.T) {
 	if dm.Dice == nil || !dm.Dice.SkipJSOnStartup {
 		t.Fatal("expected TryCreateDefault to propagate SkipJSOnStartup to Dice")
 	}
+}
+
+func TestJsInitDoesNotClearStartupSkippedPrematurely(t *testing.T) {
+	d := newStartupSkipTestDice(t, true)
+	d.ApplyJsStartupSkip()
+	if !d.IsJsStartupSkipped() {
+		t.Fatal("expected startupSkipped=true after ApplyJsStartupSkip")
+	}
+
+	d.JsInit()
+	if !d.IsJsStartupSkipped() {
+		t.Fatal("expected JsInit alone not to clear startupSkipped before scripts load")
+	}
+
+	d.JsShutdown()
+	if d.IsJsStartupSkipped() {
+		t.Fatal("expected JsShutdown to clear startupSkipped")
+	}
+}
+
+func TestJsScriptListSnapshotClonesSlices(t *testing.T) {
+	d := newStartupSkipTestDice(t, true)
+	d.jsScriptListMu.Lock()
+	d.JsScriptList = []*JsScriptInfo{
+		{
+			Name:       "CloneTarget",
+			Filename:   "./scripts/clone.js",
+			Grant:      []string{"net"},
+			UpdateUrls: []string{"https://example.com/a.js"},
+			Depends:    []JsScriptDepends{{Author: "A", Name: "B", RawKey: "A:B"}},
+		},
+	}
+	d.jsScriptListMu.Unlock()
+
+	snap, _ := d.JsScriptListSnapshot()
+	if len(snap) != 1 {
+		t.Fatalf("expected 1 script in snapshot, got %d", len(snap))
+	}
+	snap[0].Grant[0] = "mutated"
+	snap[0].UpdateUrls[0] = "https://mutated.example/b.js"
+	snap[0].Depends[0].Name = "Mutated"
+
+	found := d.JsFindScriptByFilename("./scripts/clone.js")
+	if found == nil {
+		t.Fatal("expected script found by filename")
+	}
+	if found.Grant[0] != "net" || found.UpdateUrls[0] != "https://example.com/a.js" || found.Depends[0].Name != "B" {
+		t.Fatalf("expected snapshot slice mutation not to affect stored metadata, got %+v", found)
+	}
+}
+
+func TestDisabledJsScriptsConcurrentWithDiscovery(t *testing.T) {
+	d := newStartupSkipTestDice(t, true)
+	scriptPath := filepath.Join(d.BaseConfig.DataDir, "scripts", "race_target.js")
+	if err := os.WriteFile(scriptPath, []byte(`// ==UserScript==
+// @name RaceTarget
+// @author Alice
+// @version 1.0.0
+// ==/UserScript==
+`), 0o644); err != nil {
+		t.Fatalf("write race_target.js: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			JsDisable(d, "RaceTarget")
+			JsEnable(d, "RaceTarget")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			d.JsDiscoverScriptsOnly()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			_, _ = d.JsScriptListSnapshot()
+			_ = d.JsFindScriptByFilename(scriptPath)
+		}
+	}()
+	wg.Wait()
 }

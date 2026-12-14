@@ -392,21 +392,19 @@ func (s *Service) CheckUpdate(_ context.Context, req *CheckUpdateReq) (*CheckUpd
 	if req.Body.Filename == "" {
 		return nil, huma.Error400BadRequest("filename不能为空")
 	}
-	for _, si := range s.dice.JsScriptList {
-		if si != nil && si.Filename == req.Body.Filename {
-			old, newCode, tempFileName, errUpdate := s.dice.JsCheckUpdate(si)
-			if errUpdate == nil {
-				return response.NewItemResponse(JsCheckUpdateResp{
-					Success:      true,
-					Old:          old,
-					New:          newCode,
-					Format:       "javascript",
-					Filename:     si.Filename,
-					TempFileName: tempFileName,
-				}), nil
-			}
-			return response.NewItemResponse(JsCheckUpdateResp{Success: false, Err: errUpdate.Error()}), nil
+	if si := s.dice.JsFindScriptByFilename(req.Body.Filename); si != nil {
+		old, newCode, tempFileName, errUpdate := s.dice.JsCheckUpdate(si)
+		if errUpdate == nil {
+			return response.NewItemResponse(JsCheckUpdateResp{
+				Success:      true,
+				Old:          old,
+				New:          newCode,
+				Format:       "javascript",
+				Filename:     si.Filename,
+				TempFileName: tempFileName,
+			}), nil
 		}
+		return response.NewItemResponse(JsCheckUpdateResp{Success: false, Err: errUpdate.Error()}), nil
 	}
 	return response.NewItemResponse(JsCheckUpdateResp{Success: false, Err: "未找到脚本"}), nil
 }
@@ -421,14 +419,12 @@ func (s *Service) Update(_ context.Context, req *UpdateReq) (*UpdateItemResponse
 	if req.Body.Filename == "" {
 		return nil, huma.Error400BadRequest("filename不能为空")
 	}
-	for _, si := range s.dice.JsScriptList {
-		if si != nil && si.Filename == req.Body.Filename {
-			if err := s.dice.JsUpdate(si, req.Body.TempFileName); err == nil {
-				s.dice.MarkModified()
-				return response.NewItemResponse(JsUpdateResp{Success: true}), nil
-			}
-			return response.NewItemResponse(JsUpdateResp{Success: false}), nil
+	if si := s.dice.JsFindScriptByFilename(req.Body.Filename); si != nil {
+		if err := s.dice.JsUpdate(si, req.Body.TempFileName); err == nil {
+			s.dice.MarkModified()
+			return response.NewItemResponse(JsUpdateResp{Success: true}), nil
 		}
+		return response.NewItemResponse(JsUpdateResp{Success: false}), nil
 	}
 	return response.NewItemResponse(JsUpdateResp{Success: false}), nil
 }

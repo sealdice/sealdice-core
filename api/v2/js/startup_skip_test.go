@@ -1,10 +1,14 @@
 package js_test
 
 import (
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
 	"go.uber.org/zap"
 
 	. "sealdice-core/api/v2/js"
@@ -123,9 +127,20 @@ seal.ext.register(ext);
 		t.Fatal("expected BadStartupPlugin recorded in DisabledJsScripts")
 	}
 
-	// 未初始化 EventLoop 时执行控制台代码应返回错误而非 panic。
-	if _, execErr := svc.Execute(t.Context(), &ExecuteReq{Body: JsExecuteReqBody{Value: "1+1"}}); execErr == nil {
+	// 未初始化 EventLoop 时执行控制台代码应返回 400 BadRequest 且携带 --skip-js 提示，而非 panic。
+	_, execErr := svc.Execute(t.Context(), &ExecuteReq{Body: JsExecuteReqBody{Value: "1+1"}})
+	if execErr == nil {
 		t.Fatal("expected Execute error before JS runtime is initialized")
+	}
+	var statusErr huma.StatusError
+	if !errors.As(execErr, &statusErr) {
+		t.Fatalf("expected huma.StatusError, got %T: %v", execErr, execErr)
+	}
+	if statusErr.GetStatus() != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 BadRequest, got %d (%v)", statusErr.GetStatus(), execErr)
+	}
+	if !strings.Contains(execErr.Error(), "--skip-js") {
+		t.Fatalf("expected Execute error to mention --skip-js, got %q", execErr.Error())
 	}
 
 	// 手动重载后应加载 GoodStartupPlugin 且忽略已禁用的 BadStartupPlugin。
