@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -33,15 +32,7 @@ func ReverseSlice(s interface{}) {
 }
 
 func resolveBackupFilePath(name string) (string, bool) {
-	matches := backupFileNamePattern.FindStringSubmatch(name)
-	if len(matches) != 4 ||
-		strings.ContainsAny(name, `/\`) ||
-		filepath.IsAbs(name) || filepath.VolumeName(name) != "" ||
-		filepath.Base(name) != name {
-		return "", false
-	}
-	if _, err := strconv.ParseUint(matches[2], 16, 64); err != nil ||
-		crypto.CalculateSHA512Str([]byte(matches[1]))[:8] != matches[3] {
+	if !dice.IsValidBackupFilename(name) {
 		return "", false
 	}
 	root, err := filepath.Abs(dice.BackupDir)
