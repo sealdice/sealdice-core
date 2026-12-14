@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"sync"
 	"time"
 
@@ -17,12 +18,75 @@ import (
 	"sealdice-core/utils/dboperator/engine"
 )
 
+const (
+	attrsKeyStripeCount     = 64
+	defaultAttrsIdleTimeout = 10 * time.Minute
+)
+
 type AttrsManager struct {
 	db     engine.DatabaseOperator
 	logger *zap.SugaredLogger
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	m      SyncMap[string, *AttributesItem]
+
+	// 锁序：persistMu (Level 1) -> keyStripes[i] (Level 2) -> AttributesItem.mu (Level 3)
+	persistMu  sync.Mutex
+	keyStripes [attrsKeyStripeCount]sync.Mutex
+
+	// 测试钩子（生产环境保持 nil，使用默认实现）
+	idleTimeout   time.Duration
+	batchUpsertFn func(operator engine.DatabaseOperator, saveList []*service.AttributesBatchUpsertModel) error
+	putByIDFn     func(operator engine.DatabaseOperator, id string, data []byte, name, sheetType string) error
+	getByIDFn     func(operator engine.DatabaseOperator, id string) (*model.AttributesItemModel, error)
+	deleteByIDFn  func(operator engine.DatabaseOperator, id string) error
+}
+
+func (am *AttrsManager) keyLock(id string) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	return &am.keyStripes[h.Sum32()%attrsKeyStripeCount]
+}
+
+func (am *AttrsManager) getIdleTimeout() time.Duration {
+	if am.idleTimeout > 0 {
+		return am.idleTimeout
+	}
+	return defaultAttrsIdleTimeout
+}
+
+func (am *AttrsManager) requireWriteDB() error {
+	if am.db == nil || am.db.GetDataDB(constant.WRITE) == nil {
+		return errors.New("数据库尚未初始化")
+	}
+	return nil
+}
+
+func (am *AttrsManager) batchUpsert(saveList []*service.AttributesBatchUpsertModel) error {
+	if am.batchUpsertFn != nil {
+		return am.batchUpsertFn(am.db, saveList)
+	}
+	if err := am.requireWriteDB(); err != nil {
+		return err
+	}
+	return service.AttrsPutsByIDBatch(am.db, saveList)
+}
+
+func (am *AttrsManager) getByID(id string) (*model.AttributesItemModel, error) {
+	if am.getByIDFn != nil {
+		return am.getByIDFn(am.db, id)
+	}
+	return service.AttrsGetById(am.db, id)
+}
+
+func (am *AttrsManager) deleteByID(id string) error {
+	if am.deleteByIDFn != nil {
+		return am.deleteByIDFn(am.db, id)
+	}
+	if err := am.requireWriteDB(); err != nil {
+		return err
+	}
+	return service.AttrsDeleteById(am.db, id)
 }
 
 func (am *AttrsManager) Stop() {
@@ -102,12 +166,41 @@ func (am *AttrsManager) CharNew(userId string, name string, sheetType string) (*
 }
 
 func (am *AttrsManager) CharDelete(id string) error {
-	if err := service.AttrsDeleteById(am.db, id); err != nil {
+	am.persistMu.Lock()
+	defer am.persistMu.Unlock()
+
+	keyMu := am.keyLock(id)
+	keyMu.Lock()
+	defer keyMu.Unlock()
+
+	if err := am.deleteByID(id); err != nil {
 		return err
 	}
-	// 从缓存中删除
+	// 标记已驱逐并从缓存移除，防止并发读/保存复活已删除角色卡。
+	if item, ok := am.m.Load(id); ok && item != nil {
+		item.markEvicted()
+	}
 	am.m.Delete(id)
 	return nil
+}
+
+// SaveItem 在持久化互斥锁保护下立即落盘单张角色卡，避免与定时批量保存或删除乱序覆写。
+func (am *AttrsManager) SaveItem(item *AttributesItem) error {
+	if item == nil {
+		return nil
+	}
+	if am.putByIDFn == nil {
+		if err := am.requireWriteDB(); err != nil {
+			return err
+		}
+	}
+	am.persistMu.Lock()
+	defer am.persistMu.Unlock()
+
+	if item.isEvicted() {
+		return nil
+	}
+	return item.saveToDBWithErr(am.db, am.putByIDFn)
 }
 
 // LoadById 数据加载，负责以下数据
@@ -116,17 +209,28 @@ func (am *AttrsManager) CharDelete(id string) error {
 // 3. 群属性(id为群id)
 // 4. 用户全局属性
 func (am *AttrsManager) LoadById(id string) (*AttributesItem, error) {
-	// 1. 如果当前有缓存，那么从缓存中返回。
-	// 但是。。如果有人把这个对象一直持有呢？
-	i, exists := am.m.Load(id)
-	if exists && i != nil {
-		return i, nil
+	// 1. 热路径：若缓存存在且未被驱逐，直接刷新访问时间并返回共享实例。
+	if i, exists := am.m.Load(id); exists && i != nil {
+		if i.touchIfLive(time.Now().Unix()) {
+			return i, nil
+		}
 	}
 
-	// 2. 从新数据库加载
-	data, err := service.AttrsGetById(am.db, id)
+	// 2. 慢路径：按角色 ID 分片加锁，防止并发未命中时重复查库并相互覆盖缓存对象。
+	keyMu := am.keyLock(id)
+	keyMu.Lock()
+	defer keyMu.Unlock()
+
+	if i, exists := am.m.Load(id); exists && i != nil {
+		if i.touchIfLive(time.Now().Unix()) {
+			return i, nil
+		}
+	}
+
+	// 从新数据库加载
+	data, err := am.getByID(id)
 	if err == nil {
-		if data.IsDataExists() {
+		if data != nil && data.IsDataExists() {
 			var v *ds.VMValue
 			v, err = ds.VMValueFromJSON(data.Data)
 			if err != nil {
@@ -136,7 +240,7 @@ func (am *AttrsManager) LoadById(id string) (*AttributesItem, error) {
 				if dd.Dict == nil {
 					dd.Dict = &ds.ValueMap{}
 				}
-				i = &AttributesItem{
+				i := &AttributesItem{
 					ID:           id,
 					valueMap:     dd.Dict,
 					Name:         data.Name,
@@ -146,9 +250,8 @@ func (am *AttrsManager) LoadById(id string) (*AttributesItem, error) {
 				}
 				am.m.Store(id, i)
 				return i, nil
-			} else {
-				return nil, errors.New("角色数据类型不正确")
 			}
+			return nil, errors.New("角色数据类型不正确")
 		}
 	}
 	// 之前 else 是读不出时返回报错
@@ -160,12 +263,13 @@ func (am *AttrsManager) LoadById(id string) (*AttributesItem, error) {
 	// 注: 缺 created_at、updated_at、sheet_type、owner_id、is_hidden、nickname等各项
 	// 可能需要ctx了
 	now := time.Now().Unix()
-	i = &AttributesItem{
+	i := &AttributesItem{
 		ID:               id,
 		valueMap:         &ds.ValueMap{},
 		LastModifiedTime: now,
 		LastUsedTime:     now,
 		IsSaved:          false,
+		revision:         1,
 	}
 	am.m.Store(id, i)
 	return i, nil
@@ -208,23 +312,41 @@ func (am *AttrsManager) Init(d *Dice) {
 
 func (am *AttrsManager) CheckForSave() error {
 	log := logger.M()
-	if am.db == nil {
-		// 尚未初始化
-		return errors.New("数据库尚未初始化")
+	if am.batchUpsertFn == nil {
+		if err := am.requireWriteDB(); err != nil {
+			return err
+		}
+	}
+
+	am.persistMu.Lock()
+	defer am.persistMu.Unlock()
+
+	type pendingSave struct {
+		key  string
+		item *AttributesItem
+		rev  uint64
 	}
 	var resultList []*service.AttributesBatchUpsertModel
-	prepareToSave := map[string]int{}
+	var pending []pendingSave
 	am.m.Range(func(key string, value *AttributesItem) bool {
-		if !value.IsSaved {
-			saveModel, err := value.GetBatchSaveModel()
-			if err != nil {
-				// 打印日志
-				log.Errorf("定期写入用户数据出错(获取批量保存模型): %v", err)
-				return true
-			}
-			prepareToSave[key] = 1
-			resultList = append(resultList, saveModel)
+		if value == nil {
+			return true
 		}
+		saveModel, snapRev, needSave, err := value.snapshotForSave()
+		if err != nil {
+			// 打印日志
+			log.Errorf("定期写入用户数据出错(获取批量保存模型): %v", err)
+			return true
+		}
+		if !needSave {
+			return true
+		}
+		pending = append(pending, pendingSave{
+			key:  key,
+			item: value,
+			rev:  snapRev,
+		})
+		resultList = append(resultList, saveModel)
 		return true
 	})
 	// 整体落盘
@@ -232,14 +354,17 @@ func (am *AttrsManager) CheckForSave() error {
 		return nil
 	}
 
-	if err := service.AttrsPutsByIDBatch(am.db, resultList); err != nil {
+	if err := am.batchUpsert(resultList); err != nil {
 		log.Errorf("定期写入用户数据出错(批量保存): %v", err)
 		return err
 	}
-	for key := range prepareToSave {
-		// 理应不存在这个数据没有的情况
-		v, _ := am.m.Load(key)
-		v.IsSaved = true
+	for _, entry := range pending {
+		// 仅当缓存中仍是同一对象且版本号未变更时才标记为已保存，避免覆盖写库期间的新修改。
+		cur, ok := am.m.Load(entry.key)
+		if !ok || cur != entry.item {
+			continue
+		}
+		entry.item.markSavedIfRevision(entry.rev)
 	}
 	// 输出日志本次落盘了几个数据
 
@@ -249,48 +374,75 @@ func (am *AttrsManager) CheckForSave() error {
 // CheckAndFreeUnused 此函数会被定期调用，释放最近不用的对象
 func (am *AttrsManager) CheckAndFreeUnused() error {
 	log := logger.M()
-	db := am.db.GetDataDB(constant.WRITE)
-	if db == nil {
-		// 尚未初始化
-		return errors.New("数据库尚未初始化")
+	if am.batchUpsertFn == nil {
+		if err := am.requireWriteDB(); err != nil {
+			return err
+		}
 	}
 
-	prepareToFree := map[string]int{}
+	am.persistMu.Lock()
+	defer am.persistMu.Unlock()
+
+	type evictCandidate struct {
+		key      string
+		item     *AttributesItem
+		rev      uint64
+		touchSeq uint64
+		hadSave  bool
+	}
+	idleTTL := am.getIdleTimeout()
 	currentTime := time.Now()
+	var candidates []evictCandidate
 	var resultList []*service.AttributesBatchUpsertModel
 	am.m.Range(func(key string, value *AttributesItem) bool {
-		lastUsedTime := time.Unix(value.LastUsedTime, 0)
-		lastModifiedTime := time.Unix(value.LastModifiedTime, 0)
-		// 当且仅当上次修改时间超过10分钟，且上次使用时间超过10分钟的数据才会被释放。
-		if currentTime.Sub(lastUsedTime) > 10*time.Minute && currentTime.Sub(lastModifiedTime) > 10*time.Minute {
-			saveModel, err := value.GetBatchSaveModel()
-			if err != nil {
-				// 打印日志
-				log.Errorf("定期清理用户数据出错(获取批量保存模型): %v", err)
-				return true
-			}
-			prepareToFree[key] = 1
+		if value == nil {
+			return true
+		}
+		saveModel, snapRev, snapTouchSeq, eligible, needSave, err := value.snapshotForEvict(currentTime, idleTTL)
+		if err != nil {
+			// 打印日志
+			log.Errorf("定期清理用户数据出错(获取批量保存模型): %v", err)
+			return true
+		}
+		if !eligible {
+			return true
+		}
+		candidates = append(candidates, evictCandidate{
+			key:      key,
+			item:     value,
+			rev:      snapRev,
+			touchSeq: snapTouchSeq,
+			hadSave:  needSave,
+		})
+		if needSave && saveModel != nil {
 			resultList = append(resultList, saveModel)
 		}
 		return true
 	})
 
-	// 整体落盘
-	if len(resultList) == 0 {
+	if len(candidates) == 0 {
 		return nil
 	}
 
-	if err := service.AttrsPutsByIDBatch(am.db, resultList); err != nil {
-		log.Errorf("定期清理写入用户数据出错(批量保存): %v", err)
-		return err
+	// 有脏数据时先整体落盘，写库失败则不驱逐任何缓存对象。
+	if len(resultList) > 0 {
+		if err := am.batchUpsert(resultList); err != nil {
+			log.Errorf("定期清理写入用户数据出错(批量保存): %v", err)
+			return err
+		}
 	}
 
-	for key := range prepareToFree {
-		// 理应不存在这个数据没有的情况
-		v, ok := am.m.LoadAndDelete(key)
-		if ok {
-			v.IsSaved = true
+	evictCheckTime := time.Now()
+	for _, entry := range candidates {
+		keyMu := am.keyLock(entry.key)
+		keyMu.Lock()
+		cur, ok := am.m.Load(entry.key)
+		if ok && cur == entry.item {
+			if entry.item.tryEvict(entry.rev, entry.touchSeq, entry.hadSave, evictCheckTime, idleTTL) {
+				am.m.Delete(entry.key)
+			}
 		}
+		keyMu.Unlock()
 	}
 	return nil
 }
@@ -345,6 +497,11 @@ func (am *AttrsManager) CharUnbindAll(id string) []string {
 
 // AttributesItem 这是一个人物卡对象
 type AttributesItem struct {
+	mu       sync.RWMutex
+	revision uint64 // 每次有效修改单调递增，用于保存成功后条件清除脏状态
+	touchSeq uint64 // 每次读取、命中或修改单调递增，防止回收误驱逐活跃对象
+	evicted  bool   // 已从缓存驱逐或删除
+
 	ID               string
 	valueMap         *ds.ValueMap // SyncMap[string, *ds.VMValue] 这种类型更好吗？我得确认一下js兼容性
 	LastModifiedTime int64        // 上次修改时间
@@ -354,74 +511,327 @@ type AttributesItem struct {
 	SheetType        string
 }
 
-func (i *AttributesItem) SaveToDB(db engine.DatabaseOperator) {
-	// 使用事务写入
-	rawData, err := ds.NewDictVal(i.valueMap).V().ToJSON()
-	if err != nil {
-		return
+func (i *AttributesItem) ensureValueMapLocked() *ds.ValueMap {
+	if i.valueMap == nil {
+		i.valueMap = &ds.ValueMap{}
 	}
-	err = service.AttrsPutById(db, i.ID, rawData, i.Name, i.SheetType)
-	if err != nil {
-		logger.M().Error("保存数据失败", err.Error())
-		return
-	}
-	i.IsSaved = true
+	return i.valueMap
 }
 
-func (i *AttributesItem) GetBatchSaveModel() (*service.AttributesBatchUpsertModel, error) {
+func (i *AttributesItem) touchIfLive(now int64) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.evicted {
+		return false
+	}
+	i.LastUsedTime = now
+	i.touchSeq++
+	return true
+}
+
+func (i *AttributesItem) markEvicted() {
+	i.mu.Lock()
+	i.evicted = true
+	i.mu.Unlock()
+}
+
+func (i *AttributesItem) isEvicted() bool {
+	i.mu.RLock()
+	evicted := i.evicted
+	i.mu.RUnlock()
+	return evicted
+}
+
+// IsSavedSnapshot 并发安全读取当前是否已保存状态。
+func (i *AttributesItem) IsSavedSnapshot() bool {
+	i.mu.RLock()
+	saved := i.IsSaved
+	i.mu.RUnlock()
+	return saved
+}
+
+// MarkSaved 并发安全标记当前对象已保存。
+func (i *AttributesItem) MarkSaved() {
+	i.mu.Lock()
+	i.IsSaved = true
+	i.mu.Unlock()
+}
+
+// SyncNameSaved 并发安全同步已落盘的角色名称并保持已保存状态（用于数据迁移）。
+func (i *AttributesItem) SyncNameSaved(name string) {
+	i.mu.Lock()
+	i.Name = name
+	i.IsSaved = true
+	i.mu.Unlock()
+}
+
+// GetMeta 并发安全读取角色卡名称与规则类型。
+func (i *AttributesItem) GetMeta() (string, string) {
+	i.mu.RLock()
+	name, sheetType := i.Name, i.SheetType
+	i.mu.RUnlock()
+	return name, sheetType
+}
+
+// GetName 并发安全读取角色卡名称。
+func (i *AttributesItem) GetName() string {
+	i.mu.RLock()
+	name := i.Name
+	i.mu.RUnlock()
+	return name
+}
+
+// GetSheetType 并发安全读取角色卡规则类型。
+func (i *AttributesItem) GetSheetType() string {
+	i.mu.RLock()
+	sheetType := i.SheetType
+	i.mu.RUnlock()
+	return sheetType
+}
+
+// SetID 并发安全更新角色卡 ID（用于数据迁移）。
+func (i *AttributesItem) SetID(id string) {
+	i.mu.Lock()
+	i.ID = id
+	i.mu.Unlock()
+}
+
+// SetName 并发安全修改角色名称并标记待保存。
+func (i *AttributesItem) SetName(name string) {
+	now := time.Now().Unix()
+	i.mu.Lock()
+	i.Name = name
+	i.LastModifiedTime = now
+	i.LastUsedTime = now
+	i.IsSaved = false
+	i.revision++
+	i.touchSeq++
+	i.mu.Unlock()
+}
+
+// SetMeta 并发安全同时修改角色名称与规则类型并标记待保存。
+func (i *AttributesItem) SetMeta(name, sheetType string) {
+	now := time.Now().Unix()
+	i.mu.Lock()
+	i.Name = name
+	i.SheetType = sheetType
+	i.LastModifiedTime = now
+	i.LastUsedTime = now
+	i.IsSaved = false
+	i.revision++
+	i.touchSeq++
+	i.mu.Unlock()
+}
+
+func (i *AttributesItem) snapshotAllLocked() (*service.AttributesBatchUpsertModel, uint64, error) {
 	rawData, err := ds.NewDictVal(i.valueMap).V().ToJSON()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	return &service.AttributesBatchUpsertModel{
 		Id:        i.ID,
 		Data:      rawData,
 		Name:      i.Name,
 		SheetType: i.SheetType,
-	}, nil
+	}, i.revision, nil
+}
+
+func (i *AttributesItem) snapshotForSave() (*service.AttributesBatchUpsertModel, uint64, bool, error) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	if i.evicted || i.IsSaved {
+		return nil, 0, false, nil
+	}
+	saveModel, snapRev, err := i.snapshotAllLocked()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	return saveModel, snapRev, true, nil
+}
+
+func (i *AttributesItem) snapshotForEvict(now time.Time, idleTTL time.Duration) (*service.AttributesBatchUpsertModel, uint64, uint64, bool, bool, error) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	if i.evicted {
+		return nil, 0, 0, false, false, nil
+	}
+	lastUsedTime := time.Unix(i.LastUsedTime, 0)
+	lastModifiedTime := time.Unix(i.LastModifiedTime, 0)
+	// 当且仅当上次修改时间超过闲置阈值，且上次使用时间超过闲置阈值的数据才会被释放。
+	if now.Sub(lastUsedTime) <= idleTTL || now.Sub(lastModifiedTime) <= idleTTL {
+		return nil, 0, 0, false, false, nil
+	}
+	snapRev := i.revision
+	snapTouchSeq := i.touchSeq
+	if i.IsSaved {
+		return nil, snapRev, snapTouchSeq, true, false, nil
+	}
+	saveModel, _, err := i.snapshotAllLocked()
+	if err != nil {
+		return nil, 0, 0, false, false, err
+	}
+	return saveModel, snapRev, snapTouchSeq, true, true, nil
+}
+
+func (i *AttributesItem) markSavedIfRevision(snapRev uint64) {
+	i.mu.Lock()
+	if !i.evicted && i.revision == snapRev {
+		i.IsSaved = true
+	}
+	i.mu.Unlock()
+}
+
+func (i *AttributesItem) tryEvict(snapRev uint64, snapTouchSeq uint64, hadSave bool, now time.Time, idleTTL time.Duration) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.evicted {
+		return false
+	}
+	if hadSave && i.revision == snapRev {
+		i.IsSaved = true
+	}
+	if i.revision != snapRev || i.touchSeq != snapTouchSeq || !i.IsSaved {
+		return false
+	}
+	lastUsedTime := time.Unix(i.LastUsedTime, 0)
+	lastModifiedTime := time.Unix(i.LastModifiedTime, 0)
+	if now.Sub(lastUsedTime) <= idleTTL || now.Sub(lastModifiedTime) <= idleTTL {
+		return false
+	}
+	i.evicted = true
+	return true
+}
+
+func (i *AttributesItem) saveToDBWithErr(db engine.DatabaseOperator, putFn func(engine.DatabaseOperator, string, []byte, string, string) error) error {
+	if putFn == nil && (db == nil || db.GetDataDB(constant.WRITE) == nil) {
+		return errors.New("数据库尚未初始化")
+	}
+	i.mu.RLock()
+	saveModel, snapRev, err := i.snapshotAllLocked()
+	i.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	if putFn != nil {
+		err = putFn(db, saveModel.Id, saveModel.Data, saveModel.Name, saveModel.SheetType)
+	} else {
+		err = service.AttrsPutById(db, saveModel.Id, saveModel.Data, saveModel.Name, saveModel.SheetType)
+	}
+	if err != nil {
+		return err
+	}
+	i.markSavedIfRevision(snapRev)
+	return nil
+}
+
+func (i *AttributesItem) SaveToDB(db engine.DatabaseOperator) {
+	// 使用事务写入
+	if err := i.saveToDBWithErr(db, nil); err != nil {
+		logger.M().Error("保存数据失败", err.Error())
+	}
+}
+
+func (i *AttributesItem) GetBatchSaveModel() (*service.AttributesBatchUpsertModel, error) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	saveModel, _, err := i.snapshotAllLocked()
+	return saveModel, err
+}
+
+func (i *AttributesItem) loadValueMap() *ds.ValueMap {
+	i.mu.RLock()
+	vm := i.valueMap
+	i.mu.RUnlock()
+	return vm
 }
 
 func (i *AttributesItem) Load(name string) *ds.VMValue {
-	v, _ := i.valueMap.Load(name)
-	i.LastUsedTime = time.Now().Unix()
+	now := time.Now().Unix()
+	i.mu.Lock()
+	vm := i.valueMap
+	i.LastUsedTime = now
+	i.touchSeq++
+	i.mu.Unlock()
+	if vm == nil {
+		return nil
+	}
+	v, _ := vm.Load(name)
 	return v
 }
 
 func (i *AttributesItem) LoadX(name string) (*ds.VMValue, bool) {
-	v, exists := i.valueMap.Load(name)
-	i.LastUsedTime = time.Now().Unix()
-	return v, exists
+	now := time.Now().Unix()
+	i.mu.Lock()
+	vm := i.valueMap
+	i.LastUsedTime = now
+	i.touchSeq++
+	i.mu.Unlock()
+	if vm == nil {
+		return nil, false
+	}
+	return vm.Load(name)
 }
 
 func (i *AttributesItem) Delete(name string) {
-	i.valueMap.Delete(name)
-	i.LastModifiedTime = time.Now().Unix()
+	now := time.Now().Unix()
+	i.mu.Lock()
+	if i.valueMap == nil {
+		i.mu.Unlock()
+		return
+	}
+	if _, existed := i.valueMap.LoadAndDelete(name); !existed {
+		i.mu.Unlock()
+		return
+	}
+	i.LastModifiedTime = now
+	i.revision++
+	i.touchSeq++
+	i.mu.Unlock()
 }
 
 func (i *AttributesItem) SetModified() {
-	i.LastModifiedTime = time.Now().Unix()
+	now := time.Now().Unix()
+	i.mu.Lock()
+	i.LastModifiedTime = now
 	i.IsSaved = false
+	i.revision++
+	i.touchSeq++
+	i.mu.Unlock()
 }
 
 func (i *AttributesItem) Store(name string, value *ds.VMValue) {
 	now := time.Now().Unix()
-	i.valueMap.Store(name, value)
+	i.mu.Lock()
+	i.ensureValueMapLocked().Store(name, value)
 	i.LastModifiedTime = now
 	i.LastUsedTime = now
 	i.IsSaved = false
+	i.revision++
+	i.touchSeq++
+	i.mu.Unlock()
 }
 
 func (i *AttributesItem) Clear() int {
-	size := i.valueMap.Length()
-	i.valueMap.Clear()
-	i.LastModifiedTime = time.Now().Unix()
+	now := time.Now().Unix()
+	i.mu.Lock()
+	vm := i.ensureValueMapLocked()
+	size := vm.Length()
+	vm.Clear()
+	i.LastModifiedTime = now
 	i.IsSaved = false
+	i.revision++
+	i.touchSeq++
+	i.mu.Unlock()
 	return size
 }
 
 func (i *AttributesItem) ToArrayKeys() []*ds.VMValue {
+	vm := i.loadValueMap()
+	if vm == nil {
+		return nil
+	}
 	var items []*ds.VMValue
-	i.valueMap.Range(func(key string, value *ds.VMValue) bool {
+	vm.Range(func(key string, value *ds.VMValue) bool {
 		items = append(items, ds.NewStrVal(key))
 		return true
 	})
@@ -429,8 +839,12 @@ func (i *AttributesItem) ToArrayKeys() []*ds.VMValue {
 }
 
 func (i *AttributesItem) ToArrayValues() []*ds.VMValue {
+	vm := i.loadValueMap()
+	if vm == nil {
+		return nil
+	}
 	var items []*ds.VMValue
-	i.valueMap.Range(func(key string, value *ds.VMValue) bool {
+	vm.Range(func(key string, value *ds.VMValue) bool {
 		items = append(items, value)
 		return true
 	})
@@ -438,8 +852,12 @@ func (i *AttributesItem) ToArrayValues() []*ds.VMValue {
 }
 
 func (i *AttributesItem) ToArrayItems() []*ds.VMValue {
+	vm := i.loadValueMap()
+	if vm == nil {
+		return nil
+	}
 	var items []*ds.VMValue
-	i.valueMap.Range(func(key string, value *ds.VMValue) bool {
+	vm.Range(func(key string, value *ds.VMValue) bool {
 		items = append(
 			items,
 			ds.NewArrayVal(ds.NewStrVal(key), value),
@@ -450,15 +868,28 @@ func (i *AttributesItem) ToArrayItems() []*ds.VMValue {
 }
 
 func (i *AttributesItem) Range(f func(key string, value *ds.VMValue) bool) {
-	i.valueMap.Range(f)
+	vm := i.loadValueMap()
+	if vm == nil {
+		return
+	}
+	vm.Range(f)
 }
 
 func (i *AttributesItem) SetSheetType(system string) {
+	now := time.Now().Unix()
+	i.mu.Lock()
 	i.SheetType = system
-	i.LastModifiedTime = time.Now().Unix()
+	i.LastModifiedTime = now
 	i.IsSaved = false
+	i.revision++
+	i.touchSeq++
+	i.mu.Unlock()
 }
 
 func (i *AttributesItem) Len() int {
-	return i.valueMap.Length()
+	vm := i.loadValueMap()
+	if vm == nil {
+		return 0
+	}
+	return vm.Length()
 }

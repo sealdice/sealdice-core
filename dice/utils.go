@@ -271,7 +271,7 @@ func SetCardType(mctx *MsgContext, curType string) {
 func ReadCardType(mctx *MsgContext) string {
 	am := mctx.Dice.AttrsManager
 	curAttrs := lo.Must(am.LoadByCtx(mctx))
-	return curAttrs.SheetType
+	return curAttrs.GetSheetType()
 }
 
 func ReadCardTypeEx(mctx *MsgContext, curType string) string {
@@ -279,7 +279,7 @@ func ReadCardTypeEx(mctx *MsgContext, curType string) string {
 
 	am := mctx.Dice.AttrsManager
 	curAttrs := lo.Must(am.LoadByCtx(mctx))
-	cardType := curAttrs.SheetType
+	cardType := curAttrs.GetSheetType()
 
 	if cardType != "" {
 		if cardType != curType {
