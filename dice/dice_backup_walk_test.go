@@ -1,6 +1,8 @@
 package dice
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -89,5 +91,30 @@ func TestBackupDoesNotPanicWhenOnlySomeOptionalDirsExistOrAreFiles(t *testing.T)
 	}
 	if _, statErr := os.Stat(backupPath); statErr != nil {
 		t.Fatalf("expected backup zip %q to exist: %v", backupPath, statErr)
+	}
+}
+
+func TestStatOptionalBackupDirPropagatesNonNotExistErrors(t *testing.T) {
+	tmpDir := t.TempDir()
+	regFile := filepath.Join(tmpDir, "not-a-dir")
+	if err := os.WriteFile(regFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write regFile: %v", err)
+	}
+
+	if isDir, err := statOptionalBackupDir(os.Stat, tmpDir); err != nil || !isDir {
+		t.Fatalf("existing dir = (%v, %v), want (true, nil)", isDir, err)
+	}
+	if isDir, err := statOptionalBackupDir(os.Stat, regFile); err != nil || isDir {
+		t.Fatalf("regular file = (%v, %v), want (false, nil)", isDir, err)
+	}
+	if isDir, err := statOptionalBackupDir(os.Stat, filepath.Join(tmpDir, "missing")); err != nil || isDir {
+		t.Fatalf("missing path = (%v, %v), want (false, nil)", isDir, err)
+	}
+
+	permErr := fs.ErrPermission
+	if isDir, err := statOptionalBackupDir(func(string) (fs.FileInfo, error) {
+		return nil, permErr
+	}, tmpDir); isDir || !errors.Is(err, permErr) {
+		t.Fatalf("permission error = (%v, %v), want (false, ErrPermission)", isDir, err)
 	}
 }
