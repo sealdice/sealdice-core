@@ -44,7 +44,10 @@ func cmdStGetPickItemAndLimit(tmpl *GameSystemTemplate, cmdArgs *CmdArgs) (pickI
 }
 
 func cmdStSortNamesByTmpl(mctx *MsgContext, tmpl *GameSystemTemplate, pickItems map[string]int, _ int64, isExport bool) (topNum int, items []string) {
-	attrs, _ := mctx.Dice.AttrsManager.LoadByCtx(mctx)
+	attrs, loadErr := mctx.Dice.AttrsManager.LoadByCtx(mctx)
+	if loadErr != nil || attrs == nil {
+		return 0, nil
+	}
 	// 或者有pickItems，或者当前的变量数量大于0
 	if len(pickItems) > 0 || attrs.Len() > 0 {
 		// 按照配置文件排序
