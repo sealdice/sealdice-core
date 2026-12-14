@@ -43,10 +43,13 @@ func cmdStGetPickItemAndLimit(tmpl *GameSystemTemplate, cmdArgs *CmdArgs) (pickI
 	return pickItems, limit
 }
 
-func cmdStSortNamesByTmpl(mctx *MsgContext, tmpl *GameSystemTemplate, pickItems map[string]int, _ int64, isExport bool) (topNum int, items []string) {
+func cmdStSortNamesByTmpl(mctx *MsgContext, tmpl *GameSystemTemplate, pickItems map[string]int, _ int64, isExport bool) (topNum int, items []string, err error) {
 	attrs, loadErr := mctx.Dice.AttrsManager.LoadByCtx(mctx)
-	if loadErr != nil || attrs == nil {
-		return 0, nil
+	if loadErr != nil {
+		return 0, nil, loadErr
+	}
+	if attrs == nil {
+		return 0, nil, errors.New("未获取到角色卡数据")
 	}
 	// 或者有pickItems，或者当前的变量数量大于0
 	if len(pickItems) > 0 || attrs.Len() > 0 {
@@ -146,10 +149,10 @@ func cmdStSortNamesByTmpl(mctx *MsgContext, tmpl *GameSystemTemplate, pickItems 
 		}
 
 		// 排序完成，返回
-		return topNum, attrKeys
+		return topNum, attrKeys, nil
 	}
 
-	return -1, []string{}
+	return -1, []string{}, nil
 }
 
 func cmdStGetItemsForShow(mctx *MsgContext, tmpl *GameSystemTemplate, pickItems map[string]int, limit int64, stInfo *CmdStOverrideInfo) (items []string, droppedByLimit int, err error) {
@@ -158,7 +161,10 @@ func cmdStGetItemsForShow(mctx *MsgContext, tmpl *GameSystemTemplate, pickItems 
 	limitSkipCount := 0
 	items = []string{}
 
-	topNum, attrKeys := cmdStSortNamesByTmpl(mctx, tmpl, pickItems, limit, false)
+	topNum, attrKeys, sortErr := cmdStSortNamesByTmpl(mctx, tmpl, pickItems, limit, false)
+	if sortErr != nil {
+		return nil, 0, sortErr
+	}
 
 	// 或者有pickItems，或者当前的变量数量大于0
 	if len(attrKeys) > 0 {
@@ -245,7 +251,10 @@ func cmdStGetItemsForExport(mctx *MsgContext, tmpl *GameSystemTemplate, stInfo *
 	// 修改自 cmdStGetItemsForShow
 	limitSkipCount := 0
 	items = []string{}
-	_, attrKeys := cmdStSortNamesByTmpl(mctx, tmpl, map[string]int{}, 0, true)
+	_, attrKeys, sortErr := cmdStSortNamesByTmpl(mctx, tmpl, map[string]int{}, 0, true)
+	if sortErr != nil {
+		return nil, 0, sortErr
+	}
 
 	// 或者有pickItems，或者当前的变量数量大于0
 	if len(attrKeys) > 0 {

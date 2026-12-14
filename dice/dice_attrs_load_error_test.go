@@ -257,3 +257,23 @@ func TestAttrsLoadReturnsErrorWhenDBUninitialized(t *testing.T) {
 		t.Fatalf("expected Load error with nil read DB, got item=%v err=%v", item, err)
 	}
 }
+
+func TestAttrsCallersPropagateReadErrorsWithoutMaskingAsEmpty(t *testing.T) {
+	ctx := &MsgContext{
+		Dice: &Dice{
+			AttrsManager: &AttrsManager{},
+		},
+		Group:  &GroupInfo{GroupID: "QQ-Group:9999"},
+		Player: &GroupPlayerInfo{UserID: "QQ:8888"},
+	}
+
+	if _, err := (RIList{}).loadByCurGroup(ctx); err == nil {
+		t.Fatal("expected RIList.loadByCurGroup to propagate DB read error instead of returning empty list")
+	}
+	if err := (RIList{{name: "goblin", val: 15}}).saveToGroup(ctx); err == nil {
+		t.Fatal("expected RIList.saveToGroup to propagate DB read error")
+	}
+	if _, _, err := cmdStSortNamesByTmpl(ctx, &GameSystemTemplate{}, nil, 0, false); err == nil {
+		t.Fatal("expected cmdStSortNamesByTmpl to propagate DB read error instead of returning empty list")
+	}
+}
