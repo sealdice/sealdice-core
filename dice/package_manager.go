@@ -2401,9 +2401,20 @@ func (pm *PackageManager) reloadPackageContent(flags packageReloadContentFlags) 
 	exec := packageReloadExecution{result: result}
 
 	if flags.scripts {
-		pm.parent.JsReload()
-		result.ReloadedItems["scripts"] = "JS 脚本已重载"
-		exec.succeeded.scripts = true
+		res, reloadErr := pm.parent.JsReloadWithOptions(JsReloadOptions{Trigger: "package"})
+		switch {
+		case reloadErr != nil:
+			result.ReloadedItems["scripts"] = "JS 脚本重载失败: " + reloadErr.Error()
+			exec.failed.scripts = true
+			result.Success = false
+		case res.Interrupted:
+			result.ReloadedItems["scripts"] = "JS 脚本重载已被手动中断"
+			exec.failed.scripts = true
+			result.Success = false
+		default:
+			result.ReloadedItems["scripts"] = "JS 脚本已重载"
+			exec.succeeded.scripts = true
+		}
 	}
 	if flags.decks {
 		DeckReload(pm.parent)

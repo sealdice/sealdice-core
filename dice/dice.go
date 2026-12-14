@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dop251/goja_nodejs/eventloop"
+	"github.com/dop251/goja_nodejs/require"
 	"github.com/lascape/sat"
 	"github.com/robfig/cron/v3"
 	ds "github.com/sealdice/dicescript"
@@ -143,7 +144,7 @@ func NewJsLoopManager() *JsLoopManager {
 	}
 }
 
-// GetLoop 通过版本号获取 loop，如果版本号不匹配则返回错误
+// GetLoop 通过版本号获取 loop，如果版本号不匹配或未激活则返回错误
 func (m *JsLoopManager) GetLoop(expectedVersion int64) (*eventloop.EventLoop, error) {
 	m.loopLock.RLock()
 	defer m.loopLock.RUnlock()
@@ -151,8 +152,18 @@ func (m *JsLoopManager) GetLoop(expectedVersion int64) (*eventloop.EventLoop, er
 	if m.version != expectedVersion {
 		return nil, fmt.Errorf("version mismatch: expected %d, current %d", expectedVersion, m.version)
 	}
+	if m.loop == nil {
+		return nil, errors.New("event loop is not active")
+	}
 
 	return m.loop, nil
+}
+
+// CurrentVersion 返回当前事件循环版本号。
+func (m *JsLoopManager) CurrentVersion() int64 {
+	m.loopLock.RLock()
+	defer m.loopLock.RUnlock()
+	return m.version
 }
 
 func (m *JsLoopManager) GetWebLoop() *eventloop.EventLoop {
@@ -238,12 +249,17 @@ type Dice struct {
 	JsPrinter        *PrinterFunc         `json:"-"             yaml:"-"`
 
 	// JsLoop           *eventloop.EventLoop `yaml:"-" json:"-"`
-	ExtLoopManager   *JsLoopManager  `json:"-" yaml:"-"`
-	JsScriptList     []*JsScriptInfo `json:"-" yaml:"-"`
-	JsScriptCron     *cron.Cron      `json:"-" yaml:"-"`
-	JsScriptCronLock *sync.Mutex     `json:"-" yaml:"-"`
+	ExtLoopManager   *JsLoopManager         `json:"-" yaml:"-"`
+	JsScriptList     []*JsScriptInfo        `json:"-" yaml:"-"`
+	jsScriptListMu   sync.RWMutex           `json:"-" yaml:"-"`
+	jsRequireMod     *require.RequireModule `json:"-" yaml:"-"`
+	JsScriptCron     *cron.Cron             `json:"-" yaml:"-"`
+	JsScriptCronLock *sync.Mutex            `json:"-" yaml:"-"`
 	// 重载使用的互斥锁
-	JsReloadLock sync.Mutex `json:"-" yaml:"-"`
+	JsReloadLock    sync.Mutex       `json:"-" yaml:"-"`
+	jsReloadMgrOnce sync.Once        `json:"-" yaml:"-"`
+	jsReloadMgr     *JsReloadManager `json:"-" yaml:"-"`
+	jsReloading     atomic.Bool      `json:"-" yaml:"-"`
 	// 内置脚本摘要表，用于判断内置脚本是否有更新
 	JsBuiltinDigestSet map[string]bool `json:"-" yaml:"-"`
 	// 当前在加载的脚本路径，用于关联 jsScriptInfo 和 ExtInfo
@@ -473,8 +489,7 @@ func (d *Dice) Init(operator engine.DatabaseOperator, uiWriter *logger.UIWriter)
 
 	d.ApplyAliveNotice()
 	if d.Config.JsEnable {
-		d.JsBuiltinDigestSet = make(map[string]bool)
-		d.JsLoadScripts()
+		d.jsLoadScriptsStartup()
 	} else {
 		loggerInstance.Info("js扩展支持已关闭，跳过js脚本的加载")
 	}

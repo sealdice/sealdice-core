@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -74,7 +75,60 @@ func (p *PrinterFunc) Warn(s string) { p.doRecord("warn", s); p.d.Logger.Warn(s)
 
 func (p *PrinterFunc) Error(s string) { p.doRecord("error", s); p.d.Logger.Error(s) }
 
+func (d *Dice) getJsReloadManager() *JsReloadManager {
+	d.jsReloadMgrOnce.Do(func() {
+		d.jsReloadMgr = NewJsReloadManager()
+	})
+	return d.jsReloadMgr
+}
+
+// IsJsReloading 返回当前是否正处于 JS 扩展重载过程中。
+func (d *Dice) IsJsReloading() bool {
+	return d.jsReloading.Load()
+}
+
+// GetJsReloadStatus 返回当前 JS 扩展重载状态快照（不等待 JsReloadLock）。
+func (d *Dice) GetJsReloadStatus() JsReloadSnapshot {
+	return d.getJsReloadManager().Snapshot()
+}
+
+// JsScriptListSnapshot 返回脚本列表与内置脚本摘要表的并发安全副本。
+func (d *Dice) JsScriptListSnapshot() ([]JsScriptInfo, map[string]bool) {
+	d.jsScriptListMu.RLock()
+	defer d.jsScriptListMu.RUnlock()
+
+	scripts := make([]JsScriptInfo, 0, len(d.JsScriptList))
+	for _, info := range d.JsScriptList {
+		if info == nil {
+			continue
+		}
+		scripts = append(scripts, *info)
+	}
+	digests := make(map[string]bool, len(d.JsBuiltinDigestSet))
+	for k, v := range d.JsBuiltinDigestSet {
+		digests[k] = v
+	}
+	return scripts, digests
+}
+
+// JsFindScriptByFilename 按文件名并发安全查找脚本元信息。
+func (d *Dice) JsFindScriptByFilename(filename string) *JsScriptInfo {
+	d.jsScriptListMu.RLock()
+	defer d.jsScriptListMu.RUnlock()
+
+	for _, info := range d.JsScriptList {
+		if info != nil && info.Filename == filename {
+			return info
+		}
+	}
+	return nil
+}
+
 func (d *Dice) JsInit() {
+	_, _, _ = d.jsInitInternal(true)
+}
+
+func (d *Dice) jsInitInternal(saveConfig bool) (*eventloop.EventLoop, *require.RequireModule, int64) {
 	// 读取官方 Mod 公钥
 	if pub, err := static.Scripts.ReadFile("scripts/seal_mod.public.pem"); err == nil && len(pub) > 0 {
 		OfficialModPublicKey = string(pub)
@@ -85,7 +139,7 @@ func (d *Dice) JsInit() {
 		d.ExtLoopManager = NewJsLoopManager()
 	}
 	// 清理目前的js相关
-	d.jsClear()
+	d.jsClearRuntime(false)
 
 	// 重建js vm
 	reg := new(require.Registry)
@@ -108,6 +162,8 @@ func (d *Dice) JsInit() {
 	sealws.SetLogger(d.Logger)
 	// 关闭之前的所有WebSocket
 	sealws.GlobalConnManager.CloseAll()
+
+	var reqMod *require.RequireModule
 	// 初始化
 	loop.Run(func(vm *goja.Runtime) {
 		vm.SetFieldNameMapper(goja.TagFieldNameMapper("jsbind", true))
@@ -120,8 +176,8 @@ func (d *Dice) JsInit() {
 		console.Enable(vm)
 
 		sealws.Enable(vm, loop)
-		// require 模块
-		reg.Enable(vm)
+		// require 模块：保留 RequireModule 实例，用于直接调用 Require 精准捕获 InterruptedError。
+		reqMod = reg.Enable(vm)
 
 		seal := vm.NewObject()
 
@@ -432,7 +488,15 @@ func (d *Dice) JsInit() {
 				panic(errors.New("插件cron未成功初始化")) // 按理是不会发生的
 			}
 
-			task := JsScriptTask{cron: scriptCron, key: key, task: fn, lock: ei.dice.JsScriptCronLock, logger: ei.dice.Logger}
+			task := JsScriptTask{
+				cron:        scriptCron,
+				key:         key,
+				task:        fn,
+				lock:        ei.dice.JsScriptCronLock,
+				logger:      ei.dice.Logger,
+				loopMgr:     ei.dice.ExtLoopManager,
+				loopVersion: versionID,
+			}
 			expr := value
 			if key != "" {
 				if config := d.ConfigManager.getConfig(ei.Name, key); config != nil {
@@ -670,6 +734,7 @@ func (d *Dice) JsInit() {
 		// `)
 		_, _ = vm.RunString(`Object.freeze(seal);Object.freeze(seal.deck);Object.freeze(seal.coc);Object.freeze(seal.ext);Object.freeze(seal.vars);`)
 	})
+	d.jsRequireMod = reqMod
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -679,26 +744,73 @@ func (d *Dice) JsInit() {
 		loop.StartInForeground()
 	}()
 	// loop.Start()
-	(&d.Config).JsEnable = true
-	d.Logger.Info("已加载JS环境")
-	d.MarkModified()
-	d.Save(false)
+	if saveConfig {
+		(&d.Config).JsEnable = true
+		d.getJsReloadManager().MarkRuntimeActive(true)
+		d.Logger.Info("已加载JS环境")
+		d.MarkModified()
+		d.Save(false)
+	} else {
+		d.Logger.Info("已加载JS环境")
+	}
+	return loop, reqMod, versionID
 }
 
 func (d *Dice) JsShutdown() {
+	d.JsReloadLock.Lock()
+	defer d.JsReloadLock.Unlock()
+	d.jsShutdownLocked()
+}
+
+// JsShutdownWithCheck 在不与其他重载操作冲突的前提下关闭 JS 环境。
+func (d *Dice) JsShutdownWithCheck() error {
+	if !d.JsReloadLock.TryLock() {
+		return ErrJsReloadInProgress
+	}
+	defer d.JsReloadLock.Unlock()
+	d.jsShutdownLocked()
+	return nil
+}
+
+func (d *Dice) jsShutdownLocked() {
 	(&d.Config).JsEnable = false
-	d.jsClear()
+	d.jsClearRuntime(false)
+	d.getJsReloadManager().MarkShutdown()
 	d.Logger.Info("已关闭JS环境")
 	d.MarkModified()
 	d.Save(false)
 }
 
 func (d *Dice) jsClear() {
+	d.jsClearRuntime(false)
+}
+
+// jsClearRuntime 清理本轮 JS 运行环境资源。
+// preserveScriptList 为 true 时保留已发现的脚本列表元数据（用于中断后供骰主在列表页禁用或删除脚本）。
+func (d *Dice) jsClearRuntime(preserveScriptList bool) {
 	// Wrapper 架构：不再调用 ExtRemove，只清空 JsExtRegistry
 	// 注意：不标记 wrapper 为 IsDeleted，否则重载期间消息到达会导致 wrapper 被移除
 	// IsDeleted 只在 JsDelete/ExtRemove（永久删除脚本）时设置
 
-	// 清空/初始化 JsExtRegistry
+	// 1. 先停止定时任务并等待运行中的回调退出，防止旧任务继续派发。
+	if d.JsScriptCron != nil {
+		ctx := d.JsScriptCron.Stop()
+		<-ctx.Done()
+		d.JsScriptCron = nil
+	}
+
+	// 2. 终止旧事件循环并递增版本号，阻断任何失效回调继续进入旧 VM。
+	// JsEnable=false 的启动状态下 ExtLoopManager 可能尚未初始化。
+	if d.ExtLoopManager != nil {
+		d.ExtLoopManager.SetLoop(nil)
+	}
+	d.jsRequireMod = nil
+	d.JsLoadingScript = nil
+
+	// 3. 关闭插件打开的所有 WebSocket 连接。
+	sealws.GlobalConnManager.CloseAll()
+
+	// 4. 清空/初始化 JsExtRegistry，关闭所有真实扩展打开的存储句柄。
 	if d.JsExtRegistry != nil {
 		d.JsExtRegistry.Range(func(_ string, ext *ExtInfo) bool {
 			if ext != nil && ext.Storage != nil {
@@ -709,11 +821,17 @@ func (d *Dice) jsClear() {
 	}
 	d.JsExtRegistry = new(SyncMap[string, *ExtInfo])
 
-	// 清理coc扩展规则
+	// 5. 清理 coc 扩展规则。
 	d.CocExtraRules = map[int]*CocRuleInfo{}
-	// 清理脚本列表
-	d.JsScriptList = []*JsScriptInfo{}
-	// 清理 JS 注册的规则模板，同时恢复内置、用户和已启用扩展包模板。
+
+	// 6. 按需清理脚本列表。
+	if !preserveScriptList {
+		d.jsScriptListMu.Lock()
+		d.JsScriptList = []*JsScriptInfo{}
+		d.jsScriptListMu.Unlock()
+	}
+
+	// 7. 清理 JS 注册的规则模板，同时恢复内置、用户和已启用扩展包模板。
 	if d.PackageManager == nil {
 		d.resetGameSystemTemplates()
 	} else if err := d.PackageManager.reloadTemplates(); err != nil {
@@ -722,10 +840,6 @@ func (d *Dice) jsClear() {
 			d.Logger.Errorf("JS 环境清理后恢复用户及 sealpack 规则模板失败，当前仅保留内置模板: %v", err)
 		}
 	}
-	// JsEnable=false 的启动状态下 ExtLoopManager 可能尚未初始化
-	if d.ExtLoopManager != nil {
-		d.ExtLoopManager.SetLoop(nil)
-	}
 }
 
 func isScriptFile(filename string) bool {
@@ -733,8 +847,16 @@ func isScriptFile(filename string) bool {
 	return temp == ".js" || temp == ".ts"
 }
 
-func (d *Dice) JsLoadScripts() {
-	d.JsScriptList = []*JsScriptInfo{}
+func formatJsScriptPath(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return "./" + p
+}
+
+func (d *Dice) discoverJsScripts() []*JsScriptInfo {
+	builtinDigests := make(map[string]bool)
+	discovered := make([]*JsScriptInfo, 0)
 
 	path := filepath.Join(d.BaseConfig.DataDir, "scripts")
 	builtinPath := filepath.Join(path, "_builtin")
@@ -746,7 +868,7 @@ func (d *Dice) JsLoadScripts() {
 		if !script.IsDir() && isScriptFile(script.Name()) {
 			target := filepath.Join(builtinPath, script.Name())
 			data, _ := static.Scripts.ReadFile("scripts/" + script.Name())
-			d.JsBuiltinDigestSet[crypto.CalculateSHA512Str(data)] = true
+			builtinDigests[crypto.CalculateSHA512Str(data)] = true
 			// 判断是否有更新后的内置脚本
 			_, err := os.Stat(target)
 			if errors.Is(err, os.ErrNotExist) {
@@ -764,45 +886,50 @@ func (d *Dice) JsLoadScripts() {
 
 	var jsInfos []*JsScriptInfo
 	// 解析内置脚本
-	_ = filepath.Walk(builtinPath, func(path string, info fs.FileInfo, err error) error {
-		if isScriptFile(path) {
-			d.Logger.Info("正在读取内置脚本: ", path)
-			data, err := os.ReadFile(path) //nolint:gosec
-			if err != nil {
-				d.Logger.Error("读取内置脚本失败(无法访问): ", err.Error())
+	_ = filepath.Walk(builtinPath, func(p string, info fs.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if isScriptFile(p) {
+			d.Logger.Info("正在读取内置脚本: ", p)
+			data, readErr := os.ReadFile(p) //nolint:gosec
+			if readErr != nil {
+				d.Logger.Error("读取内置脚本失败(无法访问): ", readErr.Error())
 				return nil
 			}
 			// 检查内置脚本签名，检查不通过则拒绝加载
-			scriptData, _ := os.ReadFile(path) //nolint:gosec
-			if ok, _ := CheckJsSign(scriptData); ok {
-				jsInfo, err := d.JsParseMeta("./"+path, info.ModTime(), data, true)
-				if err != nil {
-					d.Logger.Error("读取内置脚本失败(错误依赖)", err.Error())
+			if ok, _ := CheckJsSign(data); ok {
+				jsInfo, parseErr := d.jsParseMetaInto(&discovered, formatJsScriptPath(p), info.ModTime(), data, true)
+				if parseErr != nil {
+					d.Logger.Error("读取内置脚本失败(错误依赖)", parseErr.Error())
 					return nil
 				}
 				jsInfos = append(jsInfos, jsInfo)
 			} else {
-				d.Logger.Warnf("内置脚本「%s」校验未通过，拒绝加载", path)
+				d.Logger.Warnf("内置脚本「%s」校验未通过，拒绝加载", p)
 			}
 		}
 		return nil
 	})
 
 	// 解析第三方脚本
-	_ = filepath.Walk(path, func(path string, info fs.FileInfo, err error) error {
+	_ = filepath.Walk(path, func(p string, info fs.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
 		if info.IsDir() && info.Name() == "_builtin" {
 			return fs.SkipDir
 		}
-		if isScriptFile(path) {
-			d.Logger.Info("正在读取脚本: ", path)
-			data, err := os.ReadFile(path) //nolint:gosec
-			if err != nil {
-				d.Logger.Error("读取脚本失败(无法访问): ", err.Error())
+		if isScriptFile(p) {
+			d.Logger.Info("正在读取脚本: ", p)
+			data, readErr := os.ReadFile(p) //nolint:gosec
+			if readErr != nil {
+				d.Logger.Error("读取脚本失败(无法访问): ", readErr.Error())
 				return nil
 			}
-			jsInfo, err := d.JsParseMeta("./"+path, info.ModTime(), data, false)
-			if err != nil {
-				d.Logger.Error("读取脚本失败(错误依赖)", err.Error())
+			jsInfo, parseErr := d.jsParseMetaInto(&discovered, formatJsScriptPath(p), info.ModTime(), data, false)
+			if parseErr != nil {
+				d.Logger.Error("读取脚本失败(错误依赖)", parseErr.Error())
 				return nil
 			}
 			jsInfos = append(jsInfos, jsInfo)
@@ -826,7 +953,7 @@ func (d *Dice) JsLoadScripts() {
 				d.Logger.Error("failed to read package script: ", err.Error())
 				continue
 			}
-			jsInfo, err := d.JsParseMeta("./"+scriptFile.Path, info.ModTime(), data, false)
+			jsInfo, err := d.jsParseMetaInto(&discovered, formatJsScriptPath(scriptFile.Path), info.ModTime(), data, false)
 			if err != nil {
 				d.Logger.Error("failed to parse package script: ", err.Error())
 				continue
@@ -868,22 +995,22 @@ func (d *Dice) JsLoadScripts() {
 		d.Logger.Warnf("插件「%s」拒绝加载：\n%s", strings.Join(keys, "、"), strings.Join(unloadInfos, "\n"))
 	}
 
+	d.jsScriptListMu.Lock()
+	d.JsBuiltinDigestSet = builtinDigests
+	d.JsScriptList = discovered
+	d.jsScriptListMu.Unlock()
+
+	return sortedJsInfos
+}
+
+func (d *Dice) JsLoadScripts() {
+	sortedJsInfos := d.discoverJsScripts()
 	// 按顺序加载
 	for _, jsInfo := range sortedJsInfos {
-		if len(jsInfo.Depends) == 0 {
-			d.Logger.Infof("正在加载脚本「%s:%s:%s」", jsInfo.Author, jsInfo.Name, jsInfo.Version)
-		} else {
-			var depends []string
-			for _, dep := range jsInfo.Depends {
-				depends = append(depends, dep.RawKey)
-			}
-			d.Logger.Infof("正在加载脚本「%s:%s:%s」，其依赖：%s", jsInfo.Author, jsInfo.Name, jsInfo.Version, strings.Join(depends, "、"))
-		}
-
+		d.logLoadingJsScript(jsInfo)
 		if strings.ToLower(filepath.Ext(jsInfo.Filename)) == ".ts" {
 			jsInfo.needCompiled = true
 		}
-
 		d.JsLoadScriptRaw(jsInfo)
 	}
 	// 统一在所有脚本加载完后应用扩展默认设置
@@ -891,25 +1018,297 @@ func (d *Dice) JsLoadScripts() {
 	d.ApplyExtDefaultSettings()
 }
 
-func (d *Dice) JsReload() {
-	startTime := time.Now()
-	d.Logger.Infof("JsReload: 开始重载")
+func (d *Dice) jsLoadScriptsStartup() {
+	d.JsReloadLock.Lock()
+	defer d.JsReloadLock.Unlock()
 
-	if d.JsScriptCron != nil {
-		d.JsScriptCron.Stop()
-		d.JsScriptCron = nil
+	mgr := d.getJsReloadManager()
+	opID := mgr.BeginOperation("startup")
+	d.jsReloading.Store(true)
+	defer d.jsReloading.Store(false)
+
+	var loop *eventloop.EventLoop
+	var loopVersion int64
+	if d.ExtLoopManager != nil {
+		loop = d.ExtLoopManager.GetWebLoop()
+		loopVersion = d.ExtLoopManager.CurrentVersion()
+		mgr.SetLoopVersion(opID, loopVersion)
+	}
+	interrupted, interruptedScript, _ := d.jsLoadScriptsWithManager(opID, loop, d.jsRequireMod, loopVersion, nil)
+	if interrupted {
+		d.jsClearRuntime(true)
+		mgr.MarkInterrupted(opID, interruptedScript)
+		return
+	}
+	mgr.MarkCompleted(opID)
+}
+
+func (d *Dice) logLoadingJsScript(jsInfo *JsScriptInfo) {
+	if len(jsInfo.Depends) == 0 {
+		d.Logger.Infof("正在加载脚本「%s:%s:%s」", jsInfo.Author, jsInfo.Name, jsInfo.Version)
+		return
+	}
+	depends := make([]string, 0, len(jsInfo.Depends))
+	for _, dep := range jsInfo.Depends {
+		depends = append(depends, dep.RawKey)
+	}
+	d.Logger.Infof("正在加载脚本「%s:%s:%s」，其依赖：%s", jsInfo.Author, jsInfo.Name, jsInfo.Version, strings.Join(depends, "、"))
+}
+
+func (d *Dice) jsLoadScriptsWithManager(
+	opID string,
+	loop *eventloop.EventLoop,
+	reqMod *require.RequireModule,
+	loopVersion int64,
+	skipTargets []string,
+) (bool, *JsReloadScriptSnapshot, []JsSkippedScriptInfo) {
+	mgr := d.getJsReloadManager()
+	sortedJsInfos := d.discoverJsScripts()
+
+	skipMap, skippedList := computeSkippedJsScripts(sortedJsInfos, skipTargets)
+	totalToLoad := 0
+	for _, jsInfo := range sortedJsInfos {
+		if jsInfo == nil || !jsInfo.Enable {
+			continue
+		}
+		if _, isSkipped := skipMap[jsInfo]; isSkipped {
+			continue
+		}
+		totalToLoad++
 	}
 
+	if !mgr.SetPlan(opID, totalToLoad, skippedList) {
+		return true, nil, skippedList
+	}
+
+	currentIndex := 0
+	for _, jsInfo := range sortedJsInfos {
+		if jsInfo == nil {
+			continue
+		}
+		if !jsInfo.Enable {
+			d.Logger.Infof("脚本<%s>已被禁用，跳过加载", jsInfo.Name)
+			continue
+		}
+		if skipEntry, isSkipped := skipMap[jsInfo]; isSkipped {
+			d.Logger.Infof("脚本<%s>本次恢复已跳过：%s", jsInfo.Name, skipEntry.Reason)
+			continue
+		}
+		if mgr.IsInterruptRequested(opID) {
+			return true, nil, skippedList
+		}
+
+		currentIndex++
+		d.logLoadingJsScript(jsInfo)
+		if strings.ToLower(filepath.Ext(jsInfo.Filename)) == ".ts" {
+			jsInfo.needCompiled = true
+		}
+
+		targetPath := jsInfo.Filename
+		var cleanupTemp string
+		if jsInfo.needCompiled {
+			d.Logger.Infof("脚本<%s>正在经过编译处理……", jsInfo.Name)
+			compiledPath, compileErr := tsScriptCompile(jsInfo.Filename)
+			if compileErr != nil {
+				d.recordJsScriptError(jsInfo, compileErr.Error())
+				d.Logger.Error("读取脚本失败(编译失败): ", compileErr.Error())
+				continue
+			}
+			targetPath = compiledPath
+			cleanupTemp = compiledPath
+		}
+
+		if mgr.IsInterruptRequested(opID) {
+			if cleanupTemp != "" {
+				_ = os.Remove(cleanupTemp)
+			}
+			return true, nil, skippedList
+		}
+
+		execID := mgr.NextExecID(opID)
+		outcome := d.jsExecScriptManaged(mgr, opID, execID, loop, reqMod, loopVersion, currentIndex, jsInfo, targetPath)
+		if cleanupTemp != "" {
+			_ = os.Remove(cleanupTemp)
+		}
+
+		var intrErr *goja.InterruptedError
+		matchedToken := outcome.token != nil && stderrors.As(outcome.err, &intrErr) && intrErr.Value() == outcome.token
+		if outcome.wasInterrupted || matchedToken {
+			d.Logger.Warnf("脚本<%s>加载已被骰主主动中断，停止本轮 JS 扩展加载", jsInfo.Name)
+			return true, outcome.scriptSnap, skippedList
+		}
+
+		if outcome.envClosed {
+			d.Logger.Warnf("脚本<%s>加载中断：JS 事件循环已关闭", jsInfo.Name)
+			return true, outcome.scriptSnap, skippedList
+		}
+
+		if outcome.panicVal != nil {
+			errText := fmt.Sprintf("%v", outcome.panicVal)
+			d.recordJsScriptError(jsInfo, errText)
+			d.Logger.Error("读取脚本失败(运行异常): ", errText)
+			continue
+		}
+
+		if outcome.err != nil {
+			d.recordJsScriptFailure(jsInfo, outcome.err)
+		}
+	}
+
+	// 统一在所有脚本加载完后应用扩展默认设置
+	// 新扩展激活采用延迟模式，在群组收到消息时通过 GetActivatedExtList 按需激活
+	d.ApplyExtDefaultSettings()
+	return false, nil, skippedList
+}
+
+func (d *Dice) jsExecScriptManaged(
+	mgr *JsReloadManager,
+	opID string,
+	execID string,
+	loop *eventloop.EventLoop,
+	reqMod *require.RequireModule,
+	loopVersion int64,
+	currentIndex int,
+	jsInfo *JsScriptInfo,
+	targetPath string,
+) jsScriptExecOutcome {
+	if loop == nil {
+		return jsScriptExecOutcome{envClosed: true}
+	}
+
+	resultCh := make(chan jsScriptExecOutcome, 1)
+	scheduled := loop.RunOnLoop(func(rt *goja.Runtime) {
+		var outcome jsScriptExecOutcome
+		token, ok := mgr.BeginScript(opID, execID, loopVersion, currentIndex, jsInfo, func(v any) {
+			rt.Interrupt(v)
+		})
+		if !ok {
+			outcome.wasInterrupted = true
+			resultCh <- outcome
+			return
+		}
+		outcome.token = token
+
+		defer func() {
+			if r := recover(); r != nil {
+				outcome.panicVal = r
+			}
+			d.JsLoadingScript = nil
+			wasInterrupted, scriptSnap := mgr.EndScript(opID, execID, loopVersion)
+			rt.ClearInterrupt()
+			outcome.wasInterrupted = wasInterrupted
+			outcome.scriptSnap = scriptSnap
+			resultCh <- outcome
+		}()
+
+		d.JsLoadingScript = jsInfo
+		if reqMod != nil {
+			_, outcome.err = reqMod.Require(targetPath)
+			return
+		}
+		reqFn, assertOK := goja.AssertFunction(rt.Get("require"))
+		if !assertOK {
+			outcome.err = errors.New("require module not initialized")
+			return
+		}
+		_, outcome.err = reqFn(goja.Undefined(), rt.ToValue(targetPath))
+	})
+	if !scheduled {
+		return jsScriptExecOutcome{envClosed: true}
+	}
+	return <-resultCh
+}
+
+func (d *Dice) recordJsScriptError(jsInfo *JsScriptInfo, errText string) {
+	d.jsScriptListMu.Lock()
+	jsInfo.ErrText = errText
+	jsInfo.Enable = false
+	d.jsScriptListMu.Unlock()
+}
+
+func (d *Dice) recordJsScriptFailure(jsInfo *JsScriptInfo, err error) {
+	errText := err.Error()
+	d.recordJsScriptError(jsInfo, errText)
+
+	var syntaxErr *goja.CompilerSyntaxError
+	var jsExc *goja.Exception
+	switch {
+	case stderrors.As(err, &syntaxErr):
+		d.Logger.Error("读取脚本失败(语法错误): ", errText)
+	case stderrors.As(err, &jsExc):
+		d.Logger.Error("读取脚本失败(JS异常): ", errText)
+	default:
+		d.Logger.Error("读取脚本失败(解析失败): ", errText)
+	}
+}
+
+func (d *Dice) JsReload() {
+	_, _ = d.JsReloadWithOptions(JsReloadOptions{Trigger: "internal"})
+}
+
+// JsReloadWithOptions 在统一状态机与互斥锁保护下执行 JS 扩展重载。
+func (d *Dice) JsReloadWithOptions(opts JsReloadOptions) (JsReloadResult, error) {
+	if opts.NonBlocking {
+		if !d.JsReloadLock.TryLock() {
+			return JsReloadResult{}, ErrJsReloadInProgress
+		}
+	} else {
+		d.JsReloadLock.Lock()
+	}
+	defer d.JsReloadLock.Unlock()
+
+	startTime := time.Now()
+	d.Logger.Infof("JsReload: 开始重载 (trigger=%s)", opts.Trigger)
+
+	prevJsEnable := d.Config.JsEnable
+	mgr := d.getJsReloadManager()
+	opID := mgr.BeginOperation(opts.Trigger)
+
 	// Wrapper 架构：设置重载标志，避免重载期间访问无效的 CmdMap
-	d.JsReloading = true
-	defer func() { d.JsReloading = false }()
+	d.jsReloading.Store(true)
+	defer d.jsReloading.Store(false)
+
+	if mgr.IsInterruptRequested(opID) {
+		d.jsClearRuntime(true)
+		(&d.Config).JsEnable = prevJsEnable
+		snap := mgr.MarkInterrupted(opID, nil)
+		return JsReloadResult{
+			OpID:        opID,
+			State:       snap.State,
+			Interrupted: true,
+			Message:     snap.Message,
+		}, nil
+	}
 
 	// Wrapper 架构：不再需要记录快照，wrapper 保留在群组中
-	// jsClear 清空 JsExtRegistry，seal.ext.register 会复用 wrapper 并注册新的真实扩展
+	// jsClearRuntime 清空 JsExtRegistry，seal.ext.register 会复用 wrapper 并注册新的真实扩展
+	loop, reqMod, loopVersion := d.jsInitInternal(false)
+	mgr.SetLoopVersion(opID, loopVersion)
 
-	d.JsInit()
-	_ = d.ConfigManager.Load()
-	d.JsLoadScripts()
+	if d.ConfigManager != nil {
+		_ = d.ConfigManager.Load()
+	}
+
+	interrupted, interruptedScript, skippedList := d.jsLoadScriptsWithManager(opID, loop, reqMod, loopVersion, opts.SkipScripts)
+	if interrupted {
+		// 等待当前解释器已退出后，彻底清理本轮运行环境但保留已发现脚本列表和原有持久化配置。
+		d.jsClearRuntime(true)
+		(&d.Config).JsEnable = prevJsEnable
+		snap := mgr.MarkInterrupted(opID, interruptedScript)
+		d.ExtUpdateTime = time.Now().Unix()
+		d.Logger.Warnf("JsReload: 本次重载已被手动中断，耗时 %dms", time.Since(startTime).Milliseconds())
+		return JsReloadResult{
+			OpID:              opID,
+			State:             snap.State,
+			Interrupted:       true,
+			InterruptedScript: snap.InterruptedScript,
+			SkippedScripts:    skippedList,
+			Message:           snap.Message,
+		}, nil
+	}
+
+	(&d.Config).JsEnable = true
+	snap := mgr.MarkCompleted(opID)
 
 	// 更新扩展变更时间戳，触发延迟更新
 	d.ExtUpdateTime = time.Now().Unix()
@@ -918,6 +1317,68 @@ func (d *Dice) JsReload() {
 	d.Save(false)
 
 	d.Logger.Infof("JsReload: 重载完成，耗时 %dms", time.Since(startTime).Milliseconds())
+	return JsReloadResult{
+		OpID:           opID,
+		State:          snap.State,
+		Interrupted:    false,
+		SkippedScripts: skippedList,
+		Message:        snap.Message,
+	}, nil
+}
+
+// JsInterruptReload 向当前正在执行的 JS 重载任务发送主动中断信号（不等待 JsReloadLock）。
+func (d *Dice) JsInterruptReload(req JsInterruptRequest) (JsReloadSnapshot, bool, error) {
+	return d.getJsReloadManager().RequestInterrupt(req)
+}
+
+// JsRecoverReload 执行中断后的恢复操作（reload_all / skip_script / keep_stopped）。
+func (d *Dice) JsRecoverReload(
+	mode JsReloadRecoverMode,
+	skipScripts []string,
+) (JsReloadResult, JsReloadSnapshot, error) {
+	switch mode {
+	case JsReloadRecoverModeKeepStopped:
+		if !d.JsReloadLock.TryLock() {
+			return JsReloadResult{}, d.GetJsReloadStatus(), ErrJsReloadInProgress
+		}
+		defer d.JsReloadLock.Unlock()
+		snap := d.getJsReloadManager().MarkKeepStopped()
+		return JsReloadResult{
+			OpID:              snap.OpID,
+			State:             snap.State,
+			Interrupted:       true,
+			InterruptedScript: snap.InterruptedScript,
+			Message:           snap.Message,
+		}, snap, nil
+
+	case JsReloadRecoverModeReloadAll:
+		res, err := d.JsReloadWithOptions(JsReloadOptions{
+			Trigger:     "web-recover",
+			NonBlocking: true,
+		})
+		return res, d.GetJsReloadStatus(), err
+
+	case JsReloadRecoverModeSkipScript:
+		targets := append([]string(nil), skipScripts...)
+		if len(targets) == 0 {
+			snap := d.GetJsReloadStatus()
+			if snap.InterruptedScript != nil && snap.InterruptedScript.Filename != "" {
+				targets = []string{snap.InterruptedScript.Filename}
+			}
+		}
+		if len(targets) == 0 {
+			return JsReloadResult{}, d.GetJsReloadStatus(), ErrJsReloadMissingSkipTarget
+		}
+		res, err := d.JsReloadWithOptions(JsReloadOptions{
+			Trigger:     "web-recover",
+			NonBlocking: true,
+			SkipScripts: targets,
+		})
+		return res, d.GetJsReloadStatus(), err
+
+	default:
+		return JsReloadResult{}, d.GetJsReloadStatus(), ErrJsReloadInvalidRecoverMode
+	}
 }
 
 // JsExtSettingVacuum 清理已被删除的脚本对应的插件配置
@@ -1053,13 +1514,22 @@ func isJSAPIVersionCompatible(
 }
 
 func (d *Dice) JsParseMeta(s string, installTime time.Time, rawData []byte, builtin bool) (*JsScriptInfo, error) {
+	var local []*JsScriptInfo
+	info, err := d.jsParseMetaInto(&local, s, installTime, rawData, builtin)
+	d.jsScriptListMu.Lock()
+	d.JsScriptList = append(d.JsScriptList, local...)
+	d.jsScriptListMu.Unlock()
+	return info, err
+}
+
+func (d *Dice) jsParseMetaInto(target *[]*JsScriptInfo, s string, installTime time.Time, rawData []byte, builtin bool) (*JsScriptInfo, error) {
 	// 读取文件内容填空，类似油猴脚本那种形式
 	jsInfo := &JsScriptInfo{
 		Name:        filepath.Base(s),
 		Filename:    s,
 		InstallTime: installTime.Unix(),
 	}
-	d.JsScriptList = append(d.JsScriptList, jsInfo)
+	*target = append(*target, jsInfo)
 
 	jsInfo.Builtin = builtin
 	jsInfo.Digest = crypto.CalculateSHA512Str(rawData)
@@ -1287,23 +1757,33 @@ func JsDelete(d *Dice, jsInfo *JsScriptInfo) {
 }
 
 func JsEnable(d *Dice, jsInfoName string) {
+	if (&d.Config).DisabledJsScripts == nil {
+		(&d.Config).DisabledJsScripts = make(map[string]bool)
+	}
 	delete((&d.Config).DisabledJsScripts, jsInfoName)
+	d.jsScriptListMu.Lock()
 	for _, jsInfo := range d.JsScriptList {
-		if jsInfo.Name == jsInfoName {
+		if jsInfo != nil && jsInfo.Name == jsInfoName {
 			jsInfo.Enable = true
 		}
 	}
+	d.jsScriptListMu.Unlock()
 	d.LastUpdatedTime = time.Now().Unix()
 	d.Save(false)
 }
 
 func JsDisable(d *Dice, jsInfoName string) {
+	if (&d.Config).DisabledJsScripts == nil {
+		(&d.Config).DisabledJsScripts = make(map[string]bool)
+	}
 	(&d.Config).DisabledJsScripts[jsInfoName] = true
+	d.jsScriptListMu.Lock()
 	for _, jsInfo := range d.JsScriptList {
-		if jsInfo.Name == jsInfoName {
+		if jsInfo != nil && jsInfo.Name == jsInfoName {
 			jsInfo.Enable = false
 		}
 	}
+	d.jsScriptListMu.Unlock()
 	d.LastUpdatedTime = time.Now().Unix()
 	d.Save(false)
 }
@@ -1528,7 +2008,9 @@ type JsScriptTask struct {
 	entryID  *cron.EntryID
 	lock     *sync.Mutex
 
-	logger *zap.SugaredLogger
+	loopMgr     *JsLoopManager
+	loopVersion int64
+	logger      *zap.SugaredLogger
 }
 
 type JsScriptTaskCtx struct {
@@ -1542,6 +2024,11 @@ func (t *JsScriptTask) run() {
 			t.logger.Errorf("插件定时任务异常: %v", r)
 		}
 	}()
+	if t.loopMgr != nil {
+		if _, err := t.loopMgr.GetLoop(t.loopVersion); err != nil {
+			return
+		}
+	}
 	taskCtx := JsScriptTaskCtx{
 		Now: time.Now().Unix(),
 		Key: t.key,
@@ -1644,7 +2131,7 @@ func (d *Dice) JsDownload(name string, url string, hash map[string]string) error
 		return err
 	}
 	d.Logger.Infof("JS 插件“%s”下载成功", name)
-	d.JsReload()
+	_, _ = d.JsReloadWithOptions(JsReloadOptions{Trigger: "download"})
 	d.MarkModified()
 	return nil
 }

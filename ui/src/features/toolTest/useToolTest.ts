@@ -442,6 +442,10 @@ export function useToolTest() {
         appendTip(mode.value, '展示模式无法重载 JS。');
         return;
       }
+      if (item.interrupted) {
+        appendTip(mode.value, item.message || 'JS 重载已中断，JS 扩展暂时停止。');
+        return;
+      }
       appendTip(mode.value, item.success ? '已重载 JS。' : 'JS 重载失败。');
     } catch (error) {
       if (isTestModeApiError(error)) {

@@ -178,6 +178,83 @@ type JsSimpleResult struct {
 	TestMode bool `json:"testMode,omitempty"`
 }
 
+type JsReloadScriptDTO struct {
+	ExecID      string `json:"execId"`
+	Name        string `json:"name"`
+	Author      string `json:"author"`
+	Filename    string `json:"filename"`
+	DisplayFile string `json:"displayFile"`
+	StartedAt   int64  `json:"startedAt"`
+	ElapsedMs   int64  `json:"elapsedMs"`
+}
+
+type JsSkippedScriptDTO struct {
+	Name     string `json:"name"`
+	Author   string `json:"author"`
+	Filename string `json:"filename"`
+	Reason   string `json:"reason"`
+}
+
+type JsReloadStatusResp struct {
+	State                string               `json:"state"`
+	OpID                 string               `json:"opId"`
+	Trigger              string               `json:"trigger"`
+	LoopVersion          int64                `json:"loopVersion"`
+	StartedAt            int64                `json:"startedAt"`
+	FinishedAt           int64                `json:"finishedAt"`
+	ElapsedMs            int64                `json:"elapsedMs"`
+	TotalScripts         int                  `json:"totalScripts"`
+	LoadedScripts        int                  `json:"loadedScripts"`
+	CurrentIndex         int                  `json:"currentIndex"`
+	CurrentScript        *JsReloadScriptDTO   `json:"currentScript,omitempty"`
+	InterruptedScript    *JsReloadScriptDTO   `json:"interruptedScript,omitempty"`
+	InterruptRequested   bool                 `json:"interruptRequested"`
+	InterruptRequestedAt int64                `json:"interruptRequestedAt"`
+	RuntimeActive        bool                 `json:"runtimeActive"`
+	KeepStopped          bool                 `json:"keepStopped"`
+	SkippedScripts       []JsSkippedScriptDTO `json:"skippedScripts"`
+	Message              string               `json:"message"`
+	Error                string               `json:"error,omitempty"`
+}
+
+type JsReloadResp struct {
+	Success           bool                 `json:"success"`
+	TestMode          bool                 `json:"testMode,omitempty"`
+	State             string               `json:"state,omitempty"`
+	Interrupted       bool                 `json:"interrupted,omitempty"`
+	OpID              string               `json:"opId,omitempty"`
+	Message           string               `json:"message,omitempty"`
+	InterruptedScript *JsReloadScriptDTO   `json:"interruptedScript,omitempty"`
+	SkippedScripts    []JsSkippedScriptDTO `json:"skippedScripts,omitempty"`
+}
+
+type JsReloadInterruptReqBody struct {
+	OpID        string `json:"opId"`
+	ExecID      string `json:"execId,omitempty"`
+	LoopVersion int64  `json:"loopVersion,omitempty"`
+}
+
+type ReloadInterruptReq struct {
+	Body JsReloadInterruptReqBody `json:"body"`
+}
+
+type JsReloadInterruptResp struct {
+	Accepted         bool               `json:"accepted"`
+	AlreadyRequested bool               `json:"alreadyRequested,omitempty"`
+	TestMode         bool               `json:"testMode,omitempty"`
+	Message          string             `json:"message,omitempty"`
+	Status           JsReloadStatusResp `json:"status"`
+}
+
+type JsReloadRecoverReqBody struct {
+	Mode        string   `json:"mode"`
+	SkipScripts []string `json:"skipScripts,omitempty"`
+}
+
+type ReloadRecoverReq struct {
+	Body JsReloadRecoverReqBody `json:"body"`
+}
+
 // --- KV data types ---
 
 type DataKV struct {
@@ -244,6 +321,9 @@ type CheckCronItemResponse = response.ItemResponse[JsCheckCronResp]
 type CheckUpdateItemResponse = response.ItemResponse[JsCheckUpdateResp]
 type UpdateItemResponse = response.ItemResponse[JsUpdateResp]
 type SimpleItemResponse = response.ItemResponse[JsSimpleResult]
+type ReloadItemResponse = response.ItemResponse[JsReloadResp]
+type ReloadStatusItemResponse = response.ItemResponse[JsReloadStatusResp]
+type ReloadInterruptItemResponse = response.ItemResponse[JsReloadInterruptResp]
 type DataListItemResponse = response.ItemResponse[DataListResp]
 type DataValueItemResponse = response.ItemResponse[DataKV]
 type DataInfoItemResponse = response.ItemResponse[DataInfoResp]

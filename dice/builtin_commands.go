@@ -3,6 +3,7 @@ package dice
 import (
 	crand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -1422,8 +1423,20 @@ func (d *Dice) registerCoreCommands() {
 					DeckReload(dice)
 					ReplyToSender(ctx, msg, "牌堆已重载")
 				case "js":
-					dice.JsReload()
-					ReplyToSender(ctx, msg, "js已重载")
+					res, reloadErr := dice.JsReloadWithOptions(JsReloadOptions{
+						Trigger:     "command",
+						NonBlocking: true,
+					})
+					switch {
+					case errors.Is(reloadErr, ErrJsReloadInProgress):
+						ReplyToSender(ctx, msg, "js正在重载中，请稍后再试")
+					case reloadErr != nil:
+						ReplyToSender(ctx, msg, "js重载失败: "+reloadErr.Error())
+					case res.Interrupted:
+						ReplyToSender(ctx, msg, "js重载已被手动中断，JS 扩展暂时停止")
+					default:
+						ReplyToSender(ctx, msg, "js已重载")
+					}
 				case "help", "helpdoc":
 					dm := dice.Parent
 					if !dm.IsHelpReloading {
@@ -1506,7 +1519,11 @@ func (d *Dice) registerCoreCommands() {
 					return CmdExecuteResult{Matched: true, Solved: true}
 				}
 
-				d.JsReload()
+				res, reloadErr := d.JsReloadWithOptions(JsReloadOptions{Trigger: "command"})
+				if reloadErr != nil || res.Interrupted {
+					ReplyToSender(ctx, msg, fmt.Sprintf("已经清除%s数据，但重新加载JS插件已中断或失败，请检查管理页", extName))
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				ReplyToSender(ctx, msg, fmt.Sprintf("已经清除%s数据，重新加载JS插件", extName))
 				return CmdExecuteResult{Matched: true, Solved: true}
 			default:

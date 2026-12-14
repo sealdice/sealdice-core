@@ -40,6 +40,9 @@ func (s *Service) RegisterRoutes(grp *huma.Group) {
 	huma.Get(grp, "/status", s.GetStatus, func(o *huma.Operation) {
 		o.Description = "获取JS引擎状态"
 	})
+	huma.Get(grp, "/reload/status", s.GetReloadStatus, func(o *huma.Operation) {
+		o.Description = "获取JS扩展重载状态与当前加载进度"
+	})
 	huma.Get(grp, "/list", s.GetList, func(o *huma.Operation) {
 		o.Description = "获取JS插件分页列表"
 	})
@@ -69,6 +72,12 @@ func (s *Service) RegisterRoutes(grp *huma.Group) {
 func (s *Service) RegisterProtectedRoutes(grp *huma.Group) {
 	huma.Post(grp, "/reload", s.Reload, func(o *huma.Operation) {
 		o.Description = "重载JS引擎"
+	})
+	huma.Post(grp, "/reload/interrupt", s.InterruptReload, func(o *huma.Operation) {
+		o.Description = "手动中断当前JS扩展重载"
+	})
+	huma.Post(grp, "/reload/recover", s.RecoverReload, func(o *huma.Operation) {
+		o.Description = "在JS扩展重载中断后执行恢复操作"
 	})
 	huma.Post(grp, "/shutdown", s.Shutdown, func(o *huma.Operation) {
 		o.Description = "关闭JS引擎"
@@ -124,23 +133,27 @@ func (s *Service) GetStatus(_ context.Context, _ *cmn.Empty) (*StatusItemRespons
 	}), nil
 }
 
+func (s *Service) GetReloadStatus(_ context.Context, _ *cmn.Empty) (*ReloadStatusItemResponse, error) {
+	return response.NewItemResponse(toJsReloadStatusResp(s.dice.GetJsReloadStatus())), nil
+}
+
 func (s *Service) GetList(_ context.Context, req *ListQuery) (*ListItemResponse, error) {
-	if !s.dice.Config.JsEnable {
+	reloadStatus := s.dice.GetJsReloadStatus()
+	if !s.dice.Config.JsEnable && reloadStatus.State != dice.JsReloadStateInterrupted {
 		return response.NewItemResponse(JsListResp{Success: true, Data: []JsInfo{}, Total: 0}), nil
 	}
 
-	items := make([]JsInfo, 0, len(s.dice.JsScriptList))
-	for _, si := range s.dice.JsScriptList {
-		if si == nil {
-			continue
-		}
-		if req.Keyword != "" && !matchJSKeyword(si, req.Keyword) {
+	scripts, digests := s.dice.JsScriptListSnapshot()
+	items := make([]JsInfo, 0, len(scripts))
+	for i := range scripts {
+		si := scripts[i]
+		if req.Keyword != "" && !matchJSKeyword(&si, req.Keyword) {
 			continue
 		}
 		items = append(items, JsInfo{
-			JsScriptInfo:   *si,
+			JsScriptInfo:   si,
 			HasConfig:      s.pluginHasConfig(si.Name),
-			BuiltinUpdated: si.Builtin && !s.dice.JsBuiltinDigestSet[si.Digest],
+			BuiltinUpdated: si.Builtin && !digests[si.Digest],
 		})
 	}
 
@@ -276,23 +289,85 @@ func (s *Service) DataInfo(_ context.Context, req *NamePath) (*DataInfoItemRespo
 // Handlers – Protected (write)
 // ============================================================
 
-func (s *Service) Reload(_ context.Context, _ *cmn.Empty) (*SimpleItemResponse, error) {
+func (s *Service) Reload(_ context.Context, _ *cmn.Empty) (*ReloadItemResponse, error) {
 	if s.dm.JustForTest {
-		return response.NewItemResponse(JsSimpleResult{Success: false, TestMode: true}), nil
+		return response.NewItemResponse(JsReloadResp{Success: false, TestMode: true}), nil
 	}
-	if !s.dice.JsReloadLock.TryLock() {
-		return nil, huma.Error400BadRequest("正在重载中，请稍后再试")
+	res, err := s.dice.JsReloadWithOptions(dice.JsReloadOptions{
+		Trigger:     "web",
+		NonBlocking: true,
+	})
+	if err != nil {
+		if errors.Is(err, dice.ErrJsReloadInProgress) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return nil, huma.Error500InternalServerError(err.Error())
 	}
-	defer s.dice.JsReloadLock.Unlock()
-	s.dice.JsReload()
-	return response.NewItemResponse(JsSimpleResult{Success: true}), nil
+	return response.NewItemResponse(toJsReloadResp(res)), nil
+}
+
+func (s *Service) InterruptReload(_ context.Context, req *ReloadInterruptReq) (*ReloadInterruptItemResponse, error) {
+	if s.dm.JustForTest {
+		return response.NewItemResponse(JsReloadInterruptResp{
+			Accepted: false,
+			TestMode: true,
+			Message:  "展示模式不支持该操作",
+			Status:   toJsReloadStatusResp(s.dice.GetJsReloadStatus()),
+		}), nil
+	}
+	snap, alreadyRequested, err := s.dice.JsInterruptReload(dice.JsInterruptRequest{
+		OpID:        strings.TrimSpace(req.Body.OpID),
+		ExecID:      strings.TrimSpace(req.Body.ExecID),
+		LoopVersion: req.Body.LoopVersion,
+	})
+	if err != nil {
+		if errors.Is(err, dice.ErrJsReloadInvalidInterruptReq) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if errors.Is(err, dice.ErrJsReloadNotActive) || errors.Is(err, dice.ErrJsReloadInterruptMismatch) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	return response.NewItemResponse(JsReloadInterruptResp{
+		Accepted:         true,
+		AlreadyRequested: alreadyRequested,
+		Message:          snap.Message,
+		Status:           toJsReloadStatusResp(snap),
+	}), nil
+}
+
+func (s *Service) RecoverReload(_ context.Context, req *ReloadRecoverReq) (*ReloadItemResponse, error) {
+	if s.dm.JustForTest {
+		return response.NewItemResponse(JsReloadResp{Success: false, TestMode: true}), nil
+	}
+	mode := dice.JsReloadRecoverMode(strings.TrimSpace(req.Body.Mode))
+	res, _, err := s.dice.JsRecoverReload(mode, req.Body.SkipScripts)
+	if err != nil {
+		if errors.Is(err, dice.ErrJsReloadInProgress) ||
+			errors.Is(err, dice.ErrJsReloadInvalidRecoverMode) ||
+			errors.Is(err, dice.ErrJsReloadMissingSkipTarget) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	resp := toJsReloadResp(res)
+	if mode == dice.JsReloadRecoverModeKeepStopped {
+		resp.Success = true
+	}
+	return response.NewItemResponse(resp), nil
 }
 
 func (s *Service) Shutdown(_ context.Context, _ *cmn.Empty) (*SimpleItemResponse, error) {
 	if s.dm.JustForTest {
 		return response.NewItemResponse(JsSimpleResult{Success: false, TestMode: true}), nil
 	}
-	s.dice.JsShutdown()
+	if err := s.dice.JsShutdownWithCheck(); err != nil {
+		if errors.Is(err, dice.ErrJsReloadInProgress) {
+			return nil, huma.Error400BadRequest("正在重载中，请先中断或等待重载完成")
+		}
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
 	return response.NewItemResponse(JsSimpleResult{Success: true}), nil
 }
 
@@ -322,17 +397,18 @@ func (s *Service) Delete(_ context.Context, req *FilenameReq) (*SimpleItemRespon
 	if s.dm.JustForTest {
 		return response.NewItemResponse(JsSimpleResult{Success: false, TestMode: true}), nil
 	}
-	if !s.dice.Config.JsEnable {
+	if s.dice.IsJsReloading() {
+		return nil, huma.Error400BadRequest("正在重载中，请先等待完成或中断重载")
+	}
+	reloadStatus := s.dice.GetJsReloadStatus()
+	if !s.dice.Config.JsEnable && reloadStatus.State != dice.JsReloadStateInterrupted {
 		return nil, huma.Error400BadRequest("js扩展支持已关闭")
 	}
 	if req.Body.Filename == "" {
 		return nil, huma.Error400BadRequest("filename不能为空")
 	}
-	for _, si := range s.dice.JsScriptList {
-		if si != nil && si.Filename == req.Body.Filename {
-			dice.JsDelete(s.dice, si)
-			return response.NewItemResponse(JsSimpleResult{Success: true}), nil
-		}
+	if si := s.dice.JsFindScriptByFilename(req.Body.Filename); si != nil {
+		dice.JsDelete(s.dice, si)
 	}
 	return response.NewItemResponse(JsSimpleResult{Success: true}), nil
 }
@@ -344,20 +420,26 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 	if !s.dice.Config.JsEnable {
 		return nil, huma.Error400BadRequest("js扩展支持已关闭")
 	}
+	if s.dice.IsJsReloading() {
+		return nil, huma.Error400BadRequest("JS 扩展正在重载中，请稍后再试")
+	}
 	if req.Body.Value == "" {
 		return nil, huma.Error400BadRequest("value不能为空")
 	}
 
+	if s.dice.ExtLoopManager == nil {
+		return nil, huma.Error503ServiceUnavailable("JS 运行时已停止，请先重载 JS")
+	}
 	loop := s.dice.ExtLoopManager.GetWebLoop()
 	if loop == nil {
-		return nil, huma.Error500InternalServerError("JS运行时未就绪")
+		return nil, huma.Error503ServiceUnavailable("JS 运行时已停止，请先重载 JS")
 	}
 
 	s.dice.JsPrinter.RecordStart()
 
 	var lastRet goja.Value
 	waitRun := make(chan struct{})
-	loop.RunOnLoop(func(vm *goja.Runtime) {
+	scheduled := loop.RunOnLoop(func(vm *goja.Runtime) {
 		defer close(waitRun)
 		defer func() {
 			if r := recover(); r != nil {
@@ -370,6 +452,10 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 		_ = err
 		lastRet = ret
 	})
+	if !scheduled {
+		_ = s.dice.JsPrinter.RecordEnd()
+		return nil, huma.Error503ServiceUnavailable("JS 运行时已停止，请先重载 JS")
+	}
 	<-waitRun
 
 	outputs := s.dice.JsPrinter.RecordEnd()
@@ -388,21 +474,19 @@ func (s *Service) CheckUpdate(_ context.Context, req *CheckUpdateReq) (*CheckUpd
 	if req.Body.Filename == "" {
 		return nil, huma.Error400BadRequest("filename不能为空")
 	}
-	for _, si := range s.dice.JsScriptList {
-		if si != nil && si.Filename == req.Body.Filename {
-			old, newCode, tempFileName, errUpdate := s.dice.JsCheckUpdate(si)
-			if errUpdate == nil {
-				return response.NewItemResponse(JsCheckUpdateResp{
-					Success:      true,
-					Old:          old,
-					New:          newCode,
-					Format:       "javascript",
-					Filename:     si.Filename,
-					TempFileName: tempFileName,
-				}), nil
-			}
-			return response.NewItemResponse(JsCheckUpdateResp{Success: false, Err: errUpdate.Error()}), nil
+	if si := s.dice.JsFindScriptByFilename(req.Body.Filename); si != nil {
+		old, newCode, tempFileName, errUpdate := s.dice.JsCheckUpdate(si)
+		if errUpdate == nil {
+			return response.NewItemResponse(JsCheckUpdateResp{
+				Success:      true,
+				Old:          old,
+				New:          newCode,
+				Format:       "javascript",
+				Filename:     si.Filename,
+				TempFileName: tempFileName,
+			}), nil
 		}
+		return response.NewItemResponse(JsCheckUpdateResp{Success: false, Err: errUpdate.Error()}), nil
 	}
 	return response.NewItemResponse(JsCheckUpdateResp{Success: false, Err: "未找到脚本"}), nil
 }
@@ -417,14 +501,12 @@ func (s *Service) Update(_ context.Context, req *UpdateReq) (*UpdateItemResponse
 	if req.Body.Filename == "" {
 		return nil, huma.Error400BadRequest("filename不能为空")
 	}
-	for _, si := range s.dice.JsScriptList {
-		if si != nil && si.Filename == req.Body.Filename {
-			if err := s.dice.JsUpdate(si, req.Body.TempFileName); err == nil {
-				s.dice.MarkModified()
-				return response.NewItemResponse(JsUpdateResp{Success: true}), nil
-			}
-			return response.NewItemResponse(JsUpdateResp{Success: false}), nil
+	if si := s.dice.JsFindScriptByFilename(req.Body.Filename); si != nil {
+		if err := s.dice.JsUpdate(si, req.Body.TempFileName); err == nil {
+			s.dice.MarkModified()
+			return response.NewItemResponse(JsUpdateResp{Success: true}), nil
 		}
+		return response.NewItemResponse(JsUpdateResp{Success: false}), nil
 	}
 	return response.NewItemResponse(JsUpdateResp{Success: false}), nil
 }
@@ -597,15 +679,95 @@ func (s *Service) pluginHasConfig(name string) bool {
 }
 
 func (s *Service) canInspectDeadConfigs() bool {
-	if s.dice == nil || !s.dice.Config.JsEnable || s.dice.JsReloading || s.dice.JsExtRegistry == nil {
+	if s.dice == nil || !s.dice.Config.JsEnable || s.dice.JsReloading || s.dice.IsJsReloading() || s.dice.JsExtRegistry == nil {
 		return false
 	}
-	for _, script := range s.dice.JsScriptList {
-		if script != nil && !script.Enable {
+	reloadStatus := s.dice.GetJsReloadStatus()
+	switch reloadStatus.State {
+	case dice.JsReloadStatePreparing, dice.JsReloadStateLoading, dice.JsReloadStateInterrupting,
+		dice.JsReloadStateInterrupted, dice.JsReloadStateFailed:
+		return false
+	case dice.JsReloadStateIdle, dice.JsReloadStateCompleted:
+	default:
+		return false
+	}
+	if len(reloadStatus.SkippedScripts) > 0 {
+		return false
+	}
+	scripts, _ := s.dice.JsScriptListSnapshot()
+	for i := range scripts {
+		if !scripts[i].Enable {
 			return false
 		}
 	}
 	return true
+}
+
+func toJsReloadScriptDTO(s *dice.JsReloadScriptSnapshot) *JsReloadScriptDTO {
+	if s == nil {
+		return nil
+	}
+	return &JsReloadScriptDTO{
+		ExecID:      s.ExecID,
+		Name:        s.Name,
+		Author:      s.Author,
+		Filename:    s.Filename,
+		DisplayFile: s.DisplayFile,
+		StartedAt:   s.StartedAt,
+		ElapsedMs:   s.ElapsedMs,
+	}
+}
+
+func toJsSkippedDTOs(items []dice.JsSkippedScriptInfo) []JsSkippedScriptDTO {
+	if len(items) == 0 {
+		return []JsSkippedScriptDTO{}
+	}
+	out := make([]JsSkippedScriptDTO, 0, len(items))
+	for _, item := range items {
+		out = append(out, JsSkippedScriptDTO{
+			Name:     item.Name,
+			Author:   item.Author,
+			Filename: item.Filename,
+			Reason:   item.Reason,
+		})
+	}
+	return out
+}
+
+func toJsReloadStatusResp(snap dice.JsReloadSnapshot) JsReloadStatusResp {
+	return JsReloadStatusResp{
+		State:                string(snap.State),
+		OpID:                 snap.OpID,
+		Trigger:              snap.Trigger,
+		LoopVersion:          snap.LoopVersion,
+		StartedAt:            snap.StartedAt,
+		FinishedAt:           snap.FinishedAt,
+		ElapsedMs:            snap.ElapsedMs,
+		TotalScripts:         snap.TotalScripts,
+		LoadedScripts:        snap.LoadedScripts,
+		CurrentIndex:         snap.CurrentIndex,
+		CurrentScript:        toJsReloadScriptDTO(snap.CurrentScript),
+		InterruptedScript:    toJsReloadScriptDTO(snap.InterruptedScript),
+		InterruptRequested:   snap.InterruptRequested,
+		InterruptRequestedAt: snap.InterruptRequestedAt,
+		RuntimeActive:        snap.RuntimeActive,
+		KeepStopped:          snap.KeepStopped,
+		SkippedScripts:       toJsSkippedDTOs(snap.SkippedScripts),
+		Message:              snap.Message,
+		Error:                snap.Error,
+	}
+}
+
+func toJsReloadResp(res dice.JsReloadResult) JsReloadResp {
+	return JsReloadResp{
+		Success:           !res.Interrupted,
+		State:             string(res.State),
+		Interrupted:       res.Interrupted,
+		OpID:              res.OpID,
+		Message:           res.Message,
+		InterruptedScript: toJsReloadScriptDTO(res.InterruptedScript),
+		SkippedScripts:    toJsSkippedDTOs(res.SkippedScripts),
+	}
 }
 
 func matchJSKeyword(si *dice.JsScriptInfo, kw string) bool {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -141,14 +142,23 @@ func jsReload(c echo.Context) error {
 			"testMode": true,
 		})
 	}
-	// 尝试取锁，如果取不到，说明正在后台重载中
-	// TODO:用户提示模式？
-	locked := myDice.JsReloadLock.TryLock()
-	if !locked {
-		return c.NoContent(400)
+	res, err := myDice.JsReloadWithOptions(dice.JsReloadOptions{
+		Trigger:     "legacy-web",
+		NonBlocking: true,
+	})
+	if err != nil {
+		if errors.Is(err, dice.ErrJsReloadInProgress) {
+			return c.NoContent(400)
+		}
+		return c.NoContent(500)
 	}
-	defer myDice.JsReloadLock.Unlock()
-	myDice.JsReload()
+	if res.Interrupted {
+		return c.JSON(http.StatusOK, map[string]interface{}{
+			"result":      false,
+			"interrupted": true,
+			"message":     res.Message,
+		})
+	}
 	return c.NoContent(200)
 }
 
@@ -212,11 +222,13 @@ func jsList(c echo.Context) error {
 		dice.JsScriptInfo
 		BuiltinUpdated bool `json:"builtinUpdated"`
 	}
-	scripts := make([]*script, 0, len(myDice.JsScriptList))
-	for _, info := range myDice.JsScriptList {
+	scriptSnap, digests := myDice.JsScriptListSnapshot()
+	scripts := make([]*script, 0, len(scriptSnap))
+	for i := range scriptSnap {
+		info := scriptSnap[i]
 		temp := script{
-			JsScriptInfo:   *info,
-			BuiltinUpdated: info.Builtin && !myDice.JsBuiltinDigestSet[info.Digest],
+			JsScriptInfo:   info,
+			BuiltinUpdated: info.Builtin && !digests[info.Digest],
 		}
 		scripts = append(scripts, &temp)
 	}
