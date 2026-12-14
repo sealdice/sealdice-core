@@ -74,6 +74,50 @@ func (p *PrinterFunc) Warn(s string) { p.doRecord("warn", s); p.d.Logger.Warn(s)
 
 func (p *PrinterFunc) Error(s string) { p.doRecord("error", s); p.d.Logger.Error(s) }
 
+// IsJsStartupSkipped 返回本次启动是否通过 --skip-js 跳过了 JS 自动加载且尚未手动重载。
+func (d *Dice) IsJsStartupSkipped() bool {
+	return d.jsStartupSkipped.Load()
+}
+
+// JsScriptListSnapshot 返回脚本列表与内置脚本摘要表的并发安全副本。
+func (d *Dice) JsScriptListSnapshot() ([]JsScriptInfo, map[string]bool) {
+	d.jsScriptListMu.RLock()
+	defer d.jsScriptListMu.RUnlock()
+
+	scripts := make([]JsScriptInfo, 0, len(d.JsScriptList))
+	for _, info := range d.JsScriptList {
+		if info == nil {
+			continue
+		}
+		scripts = append(scripts, *info)
+	}
+	digests := make(map[string]bool, len(d.JsBuiltinDigestSet))
+	for k, v := range d.JsBuiltinDigestSet {
+		digests[k] = v
+	}
+	return scripts, digests
+}
+
+// JsFindScriptByFilename 按文件名并发安全查找脚本元信息。
+func (d *Dice) JsFindScriptByFilename(filename string) *JsScriptInfo {
+	d.jsScriptListMu.RLock()
+	defer d.jsScriptListMu.RUnlock()
+
+	for _, info := range d.JsScriptList {
+		if info != nil && info.Filename == filename {
+			return info
+		}
+	}
+	return nil
+}
+
+func formatJsScriptPath(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return "./" + p
+}
+
 func (d *Dice) JsInit() {
 	// 读取官方 Mod 公钥
 	if pub, err := static.Scripts.ReadFile("scripts/seal_mod.public.pem"); err == nil && len(pub) > 0 {
@@ -680,6 +724,7 @@ func (d *Dice) JsInit() {
 	}()
 	// loop.Start()
 	(&d.Config).JsEnable = true
+	d.jsStartupSkipped.Store(false)
 	d.Logger.Info("已加载JS环境")
 	d.MarkModified()
 	d.Save(false)
@@ -687,6 +732,7 @@ func (d *Dice) JsInit() {
 
 func (d *Dice) JsShutdown() {
 	(&d.Config).JsEnable = false
+	d.jsStartupSkipped.Store(false)
 	d.jsClear()
 	d.Logger.Info("已关闭JS环境")
 	d.MarkModified()
@@ -697,6 +743,11 @@ func (d *Dice) jsClear() {
 	// Wrapper 架构：不再调用 ExtRemove，只清空 JsExtRegistry
 	// 注意：不标记 wrapper 为 IsDeleted，否则重载期间消息到达会导致 wrapper 被移除
 	// IsDeleted 只在 JsDelete/ExtRemove（永久删除脚本）时设置
+	if d.JsScriptCron != nil {
+		ctx := d.JsScriptCron.Stop()
+		<-ctx.Done()
+		d.JsScriptCron = nil
+	}
 
 	// 清空/初始化 JsExtRegistry
 	if d.JsExtRegistry != nil {
@@ -712,7 +763,9 @@ func (d *Dice) jsClear() {
 	// 清理coc扩展规则
 	d.CocExtraRules = map[int]*CocRuleInfo{}
 	// 清理脚本列表
+	d.jsScriptListMu.Lock()
 	d.JsScriptList = []*JsScriptInfo{}
+	d.jsScriptListMu.Unlock()
 	// 清理 JS 注册的规则模板，同时恢复内置、用户和已启用扩展包模板。
 	if d.PackageManager == nil {
 		d.resetGameSystemTemplates()
@@ -733,8 +786,11 @@ func isScriptFile(filename string) bool {
 	return temp == ".js" || temp == ".ts"
 }
 
-func (d *Dice) JsLoadScripts() {
-	d.JsScriptList = []*JsScriptInfo{}
+// discoverJsScripts 扫描并解析内置、第三方及已启用扩展包中的 JS 脚本元数据，
+// 完成依赖校验与拓扑排序，但不执行任何脚本代码。
+func (d *Dice) discoverJsScripts() []*JsScriptInfo {
+	builtinDigests := make(map[string]bool)
+	discovered := make([]*JsScriptInfo, 0)
 
 	path := filepath.Join(d.BaseConfig.DataDir, "scripts")
 	builtinPath := filepath.Join(path, "_builtin")
@@ -746,7 +802,7 @@ func (d *Dice) JsLoadScripts() {
 		if !script.IsDir() && isScriptFile(script.Name()) {
 			target := filepath.Join(builtinPath, script.Name())
 			data, _ := static.Scripts.ReadFile("scripts/" + script.Name())
-			d.JsBuiltinDigestSet[crypto.CalculateSHA512Str(data)] = true
+			builtinDigests[crypto.CalculateSHA512Str(data)] = true
 			// 判断是否有更新后的内置脚本
 			_, err := os.Stat(target)
 			if errors.Is(err, os.ErrNotExist) {
@@ -764,45 +820,50 @@ func (d *Dice) JsLoadScripts() {
 
 	var jsInfos []*JsScriptInfo
 	// 解析内置脚本
-	_ = filepath.Walk(builtinPath, func(path string, info fs.FileInfo, err error) error {
-		if isScriptFile(path) {
-			d.Logger.Info("正在读取内置脚本: ", path)
-			data, err := os.ReadFile(path) //nolint:gosec
-			if err != nil {
-				d.Logger.Error("读取内置脚本失败(无法访问): ", err.Error())
+	_ = filepath.Walk(builtinPath, func(p string, info fs.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if isScriptFile(p) {
+			d.Logger.Info("正在读取内置脚本: ", p)
+			data, readErr := os.ReadFile(p) //nolint:gosec
+			if readErr != nil {
+				d.Logger.Error("读取内置脚本失败(无法访问): ", readErr.Error())
 				return nil
 			}
 			// 检查内置脚本签名，检查不通过则拒绝加载
-			scriptData, _ := os.ReadFile(path) //nolint:gosec
-			if ok, _ := CheckJsSign(scriptData); ok {
-				jsInfo, err := d.JsParseMeta("./"+path, info.ModTime(), data, true)
-				if err != nil {
-					d.Logger.Error("读取内置脚本失败(错误依赖)", err.Error())
+			if ok, _ := CheckJsSign(data); ok {
+				jsInfo, parseErr := d.jsParseMetaInto(&discovered, formatJsScriptPath(p), info.ModTime(), data, true)
+				if parseErr != nil {
+					d.Logger.Error("读取内置脚本失败(错误依赖)", parseErr.Error())
 					return nil
 				}
 				jsInfos = append(jsInfos, jsInfo)
 			} else {
-				d.Logger.Warnf("内置脚本「%s」校验未通过，拒绝加载", path)
+				d.Logger.Warnf("内置脚本「%s」校验未通过，拒绝加载", p)
 			}
 		}
 		return nil
 	})
 
 	// 解析第三方脚本
-	_ = filepath.Walk(path, func(path string, info fs.FileInfo, err error) error {
+	_ = filepath.Walk(path, func(p string, info fs.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
 		if info.IsDir() && info.Name() == "_builtin" {
 			return fs.SkipDir
 		}
-		if isScriptFile(path) {
-			d.Logger.Info("正在读取脚本: ", path)
-			data, err := os.ReadFile(path) //nolint:gosec
-			if err != nil {
-				d.Logger.Error("读取脚本失败(无法访问): ", err.Error())
+		if isScriptFile(p) {
+			d.Logger.Info("正在读取脚本: ", p)
+			data, readErr := os.ReadFile(p) //nolint:gosec
+			if readErr != nil {
+				d.Logger.Error("读取脚本失败(无法访问): ", readErr.Error())
 				return nil
 			}
-			jsInfo, err := d.JsParseMeta("./"+path, info.ModTime(), data, false)
-			if err != nil {
-				d.Logger.Error("读取脚本失败(错误依赖)", err.Error())
+			jsInfo, parseErr := d.jsParseMetaInto(&discovered, formatJsScriptPath(p), info.ModTime(), data, false)
+			if parseErr != nil {
+				d.Logger.Error("读取脚本失败(错误依赖)", parseErr.Error())
 				return nil
 			}
 			jsInfos = append(jsInfos, jsInfo)
@@ -826,7 +887,7 @@ func (d *Dice) JsLoadScripts() {
 				d.Logger.Error("failed to read package script: ", err.Error())
 				continue
 			}
-			jsInfo, err := d.JsParseMeta("./"+scriptFile.Path, info.ModTime(), data, false)
+			jsInfo, err := d.jsParseMetaInto(&discovered, formatJsScriptPath(scriptFile.Path), info.ModTime(), data, false)
 			if err != nil {
 				d.Logger.Error("failed to parse package script: ", err.Error())
 				continue
@@ -868,6 +929,22 @@ func (d *Dice) JsLoadScripts() {
 		d.Logger.Warnf("插件「%s」拒绝加载：\n%s", strings.Join(keys, "、"), strings.Join(unloadInfos, "\n"))
 	}
 
+	d.jsScriptListMu.Lock()
+	d.JsBuiltinDigestSet = builtinDigests
+	d.JsScriptList = discovered
+	d.jsScriptListMu.Unlock()
+
+	return sortedJsInfos
+}
+
+// JsDiscoverScriptsOnly 仅执行脚本发现与元数据解析，不运行任何 JS 代码（供 --skip-js 使用）。
+func (d *Dice) JsDiscoverScriptsOnly() {
+	_ = d.discoverJsScripts()
+}
+
+func (d *Dice) JsLoadScripts() {
+	sortedJsInfos := d.discoverJsScripts()
+
 	// 按顺序加载
 	for _, jsInfo := range sortedJsInfos {
 		if len(jsInfo.Depends) == 0 {
@@ -896,7 +973,8 @@ func (d *Dice) JsReload() {
 	d.Logger.Infof("JsReload: 开始重载")
 
 	if d.JsScriptCron != nil {
-		d.JsScriptCron.Stop()
+		ctx := d.JsScriptCron.Stop()
+		<-ctx.Done()
 		d.JsScriptCron = nil
 	}
 
@@ -908,8 +986,11 @@ func (d *Dice) JsReload() {
 	// jsClear 清空 JsExtRegistry，seal.ext.register 会复用 wrapper 并注册新的真实扩展
 
 	d.JsInit()
-	_ = d.ConfigManager.Load()
+	if d.ConfigManager != nil {
+		_ = d.ConfigManager.Load()
+	}
 	d.JsLoadScripts()
+	d.jsStartupSkipped.Store(false)
 
 	// 更新扩展变更时间戳，触发延迟更新
 	d.ExtUpdateTime = time.Now().Unix()
@@ -1053,13 +1134,22 @@ func isJSAPIVersionCompatible(
 }
 
 func (d *Dice) JsParseMeta(s string, installTime time.Time, rawData []byte, builtin bool) (*JsScriptInfo, error) {
+	var local []*JsScriptInfo
+	info, err := d.jsParseMetaInto(&local, s, installTime, rawData, builtin)
+	d.jsScriptListMu.Lock()
+	d.JsScriptList = append(d.JsScriptList, local...)
+	d.jsScriptListMu.Unlock()
+	return info, err
+}
+
+func (d *Dice) jsParseMetaInto(target *[]*JsScriptInfo, s string, installTime time.Time, rawData []byte, builtin bool) (*JsScriptInfo, error) {
 	// 读取文件内容填空，类似油猴脚本那种形式
 	jsInfo := &JsScriptInfo{
 		Name:        filepath.Base(s),
 		Filename:    s,
 		InstallTime: installTime.Unix(),
 	}
-	d.JsScriptList = append(d.JsScriptList, jsInfo)
+	*target = append(*target, jsInfo)
 
 	jsInfo.Builtin = builtin
 	jsInfo.Digest = crypto.CalculateSHA512Str(rawData)
@@ -1287,23 +1377,33 @@ func JsDelete(d *Dice, jsInfo *JsScriptInfo) {
 }
 
 func JsEnable(d *Dice, jsInfoName string) {
+	if (&d.Config).DisabledJsScripts == nil {
+		(&d.Config).DisabledJsScripts = make(map[string]bool)
+	}
 	delete((&d.Config).DisabledJsScripts, jsInfoName)
+	d.jsScriptListMu.Lock()
 	for _, jsInfo := range d.JsScriptList {
-		if jsInfo.Name == jsInfoName {
+		if jsInfo != nil && jsInfo.Name == jsInfoName {
 			jsInfo.Enable = true
 		}
 	}
+	d.jsScriptListMu.Unlock()
 	d.LastUpdatedTime = time.Now().Unix()
 	d.Save(false)
 }
 
 func JsDisable(d *Dice, jsInfoName string) {
+	if (&d.Config).DisabledJsScripts == nil {
+		(&d.Config).DisabledJsScripts = make(map[string]bool)
+	}
 	(&d.Config).DisabledJsScripts[jsInfoName] = true
+	d.jsScriptListMu.Lock()
 	for _, jsInfo := range d.JsScriptList {
-		if jsInfo.Name == jsInfoName {
+		if jsInfo != nil && jsInfo.Name == jsInfoName {
 			jsInfo.Enable = false
 		}
 	}
+	d.jsScriptListMu.Unlock()
 	d.LastUpdatedTime = time.Now().Unix()
 	d.Save(false)
 }

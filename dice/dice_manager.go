@@ -92,8 +92,9 @@ type DiceManager struct { //nolint:revive
 	JsRegistry           *require.Registry
 	UpdateSealdiceByFile func(packName string) bool // 使用指定压缩包升级海豹，如果出错返回false，如果成功进程会自动结束
 
-	ContainerMode bool          // 容器模式：禁用内置适配器，不允许使用内置Lagrange和旧的内置Gocq
-	CleanupFlag   atomic.Uint32 // 1 为正在清理，0为普通状态
+	ContainerMode   bool          // 容器模式：禁用内置适配器，不允许使用内置Lagrange和旧的内置Gocq
+	SkipJSOnStartup bool          // 一次性启动参数：本次启动跳过 JS 扩展自动加载（不落盘）
+	CleanupFlag     atomic.Uint32 // 1 为正在清理，0为普通状态
 }
 
 type Configs struct { //nolint:revive
@@ -247,6 +248,7 @@ func (dm *DiceManager) LoadDice() {
 		newDice := new(Dice)
 		newDice.BaseConfig = dc.DiceConfigs[0]
 		newDice.ContainerMode = dm.ContainerMode
+		newDice.SkipJSOnStartup = dm.SkipJSOnStartup
 		dm.Dice = newDice
 	}
 }
@@ -425,6 +427,7 @@ func (dm *DiceManager) TryCreateDefault() {
 		defaultDice.Config.MessageDelayRangeEnd = DefaultConfig.MessageDelayRangeEnd
 		defaultDice.MarkModified()
 		defaultDice.ContainerMode = dm.ContainerMode
+		defaultDice.SkipJSOnStartup = dm.SkipJSOnStartup
 		dm.Dice = defaultDice
 	}
 }

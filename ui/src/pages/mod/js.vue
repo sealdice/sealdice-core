@@ -21,6 +21,29 @@
       </n-flex>
     </PageHeader>
 
+    <n-alert
+      v-if="jsEnable && startupSkipped"
+      type="warning"
+      title="本次启动已跳过 JS 自动加载（--skip-js）"
+      class="js-startup-skip-alert"
+    >
+      <p class="js-startup-skip-text">
+        当前仅完成了脚本列表发现，尚未执行任何 JS 扩展；原有的启用设置与插件配置均已保留。
+        你可以在下方插件列表中手动禁用或移除异常脚本，完成后点击「立即加载 JS」恢复运行；下次不携带
+        <code>--skip-js</code> 启动将恢复默认自动加载。
+      </p>
+      <n-flex size="small" class="js-startup-skip-actions">
+        <n-button
+          type="primary"
+          size="small"
+          :disabled="isTestMode"
+          @click="handleReload"
+        >
+          立即加载 JS
+        </n-button>
+      </n-flex>
+    </n-alert>
+
     <template v-if="jsEnable">
       <n-tabs v-model:value="tab" justify-content="space-evenly" class="js-tabs">
         <n-tab-pane tab="控制台" name="console">
@@ -32,7 +55,7 @@
                   <n-button
                     type="primary"
                     secondary
-                    :disabled="!jsEnable || jsRunning || isTestMode"
+                    :disabled="!jsEnable || jsRunning || startupSkipped || isTestMode"
                     @click="doExecute"
                   >
                     <template #icon
@@ -57,7 +80,11 @@
 
               <footer class="js-panel-footer">
                 <n-text type="warning" tag="p" class="js-console-tip">
-                  注意：延迟执行的代码，其输出不会立即出现
+                  {{
+                    startupSkipped
+                      ? '本次启动通过 --skip-js 跳过了 JS 自动加载，请先点击「立即加载 JS」或「重载 JS」后再执行代码'
+                      : '注意：延迟执行的代码，其输出不会立即出现'
+                  }}
                 </n-text>
               </footer>
             </section>
@@ -119,6 +146,7 @@ import {
 } from 'vue';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import {
+  NAlert,
   NButton,
   NFlex,
   NIcon,
@@ -195,6 +223,7 @@ const code = ref<string>(defaultText.join('\n'));
 const jsLines = ref<string[]>([]);
 const jsRunning = ref(false);
 const jsEnable = ref(false);
+const startupSkipped = computed(() => statusQuery.data.value?.item?.startupSkipped === true);
 const jsSwitchBusy = ref(false);
 const needReload = ref(false);
 const unsavedChanges = useUnsavedChangesStore();
@@ -412,6 +441,18 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.js-startup-skip-alert {
+  margin-bottom: 0.25rem;
+}
+
+.js-startup-skip-text {
+  margin: 0 0 0.6rem;
+}
+
+.js-startup-skip-actions {
+  margin-top: 0.25rem;
+}
+
 .js-console-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr);

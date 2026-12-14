@@ -176,6 +176,7 @@ func main() {
 		UpdateTest             bool   `description:"更新测试"                                                            long:"update-test"`
 		LogLevel               int8   `choice:"-1"                                                                   choice:"0"              choice:"1" choice:"2" choice:"3" choice:"4" choice:"5" default:"0" description:"设置日志等级"             long:"log-level"`
 		ContainerMode          bool   `description:"容器模式，该模式下禁用内置客户端"                                                long:"container-mode"`
+		SkipJS                 bool   `description:"本次启动跳过 JS 扩展自动加载（不修改持久化配置）"                                       long:"skip-js"`
 		GenOpenAPI             string `description:"生成 Huma v2 OpenAPI JSON 到指定路径并退出"                                      long:"gen-openapi"`
 		PProfWeb               bool   `description:"在当前 Web 服务挂载 pprof 调试页面，需要使用启动时生成的 token 访问"                          long:"pprof-web"`
 		MutexProfileRate       int    `description:"对互斥锁竞用的采样速率，小于等于0=关闭，1=所有，其他N=N分之1采样率" long:"mutex-profile" default:"5"`
@@ -292,6 +293,10 @@ func main() {
 	if opts.ContainerMode {
 		log.Info("当前为容器模式，内置适配器与更新功能已被禁用")
 		diceManager.ContainerMode = true
+	}
+	if opts.SkipJS {
+		log.Warn("已启用 --skip-js 参数，本次启动将跳过 JS 扩展自动加载（原有配置不会被修改）")
+		diceManager.SkipJSOnStartup = true
 	}
 
 	diceManager.LoadDice()

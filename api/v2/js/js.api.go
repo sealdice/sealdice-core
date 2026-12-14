@@ -120,7 +120,8 @@ func (s *Service) RegisterProtectedRoutes(grp *huma.Group) {
 
 func (s *Service) GetStatus(_ context.Context, _ *cmn.Empty) (*StatusItemResponse, error) {
 	return response.NewItemResponse(JsStatusResp{
-		Status: s.dice.Config.JsEnable,
+		Status:         s.dice.Config.JsEnable,
+		StartupSkipped: s.dice.IsJsStartupSkipped(),
 	}), nil
 }
 
@@ -129,18 +130,17 @@ func (s *Service) GetList(_ context.Context, req *ListQuery) (*ListItemResponse,
 		return response.NewItemResponse(JsListResp{Success: true, Data: []JsInfo{}, Total: 0}), nil
 	}
 
-	items := make([]JsInfo, 0, len(s.dice.JsScriptList))
-	for _, si := range s.dice.JsScriptList {
-		if si == nil {
-			continue
-		}
-		if req.Keyword != "" && !matchJSKeyword(si, req.Keyword) {
+	scripts, digests := s.dice.JsScriptListSnapshot()
+	items := make([]JsInfo, 0, len(scripts))
+	for i := range scripts {
+		si := scripts[i]
+		if req.Keyword != "" && !matchJSKeyword(&si, req.Keyword) {
 			continue
 		}
 		items = append(items, JsInfo{
-			JsScriptInfo:   *si,
+			JsScriptInfo:   si,
 			HasConfig:      s.pluginHasConfig(si.Name),
-			BuiltinUpdated: si.Builtin && !s.dice.JsBuiltinDigestSet[si.Digest],
+			BuiltinUpdated: si.Builtin && !digests[si.Digest],
 		})
 	}
 
@@ -328,11 +328,9 @@ func (s *Service) Delete(_ context.Context, req *FilenameReq) (*SimpleItemRespon
 	if req.Body.Filename == "" {
 		return nil, huma.Error400BadRequest("filename不能为空")
 	}
-	for _, si := range s.dice.JsScriptList {
-		if si != nil && si.Filename == req.Body.Filename {
-			dice.JsDelete(s.dice, si)
-			return response.NewItemResponse(JsSimpleResult{Success: true}), nil
-		}
+	if si := s.dice.JsFindScriptByFilename(req.Body.Filename); si != nil {
+		dice.JsDelete(s.dice, si)
+		return response.NewItemResponse(JsSimpleResult{Success: true}), nil
 	}
 	return response.NewItemResponse(JsSimpleResult{Success: true}), nil
 }
@@ -344,10 +342,16 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 	if !s.dice.Config.JsEnable {
 		return nil, huma.Error400BadRequest("js扩展支持已关闭")
 	}
+	if s.dice.IsJsStartupSkipped() {
+		return nil, huma.Error400BadRequest("本次启动已通过 --skip-js 跳过 JS 自动加载，请先重载 JS 后再执行代码")
+	}
 	if req.Body.Value == "" {
 		return nil, huma.Error400BadRequest("value不能为空")
 	}
 
+	if s.dice.ExtLoopManager == nil {
+		return nil, huma.Error500InternalServerError("JS运行时未就绪")
+	}
 	loop := s.dice.ExtLoopManager.GetWebLoop()
 	if loop == nil {
 		return nil, huma.Error500InternalServerError("JS运行时未就绪")
@@ -597,11 +601,12 @@ func (s *Service) pluginHasConfig(name string) bool {
 }
 
 func (s *Service) canInspectDeadConfigs() bool {
-	if s.dice == nil || !s.dice.Config.JsEnable || s.dice.JsReloading || s.dice.JsExtRegistry == nil {
+	if s.dice == nil || !s.dice.Config.JsEnable || s.dice.JsReloading || s.dice.IsJsStartupSkipped() || s.dice.JsExtRegistry == nil {
 		return false
 	}
-	for _, script := range s.dice.JsScriptList {
-		if script != nil && !script.Enable {
+	scripts, _ := s.dice.JsScriptListSnapshot()
+	for i := range scripts {
+		if !scripts[i].Enable {
 			return false
 		}
 	}

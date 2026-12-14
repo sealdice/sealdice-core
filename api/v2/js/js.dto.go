@@ -146,7 +146,8 @@ type JsInfo struct {
 }
 
 type JsStatusResp struct {
-	Status bool `json:"status"`
+	Status         bool `json:"status"`
+	StartupSkipped bool `json:"startupSkipped"`
 }
 
 type JsExecuteResp struct {

@@ -240,6 +240,7 @@ type Dice struct {
 	// JsLoop           *eventloop.EventLoop `yaml:"-" json:"-"`
 	ExtLoopManager   *JsLoopManager  `json:"-" yaml:"-"`
 	JsScriptList     []*JsScriptInfo `json:"-" yaml:"-"`
+	jsScriptListMu   sync.RWMutex    `json:"-" yaml:"-"`
 	JsScriptCron     *cron.Cron      `json:"-" yaml:"-"`
 	JsScriptCronLock *sync.Mutex     `json:"-" yaml:"-"`
 	// 重载使用的互斥锁
@@ -248,6 +249,9 @@ type Dice struct {
 	JsBuiltinDigestSet map[string]bool `json:"-" yaml:"-"`
 	// 当前在加载的脚本路径，用于关联 jsScriptInfo 和 ExtInfo
 	JsLoadingScript *JsScriptInfo `json:"-" yaml:"-"`
+	// 一次性启动参数：本次启动跳过 JS 脚本自动加载（不持久化到配置）
+	SkipJSOnStartup  bool        `json:"-" yaml:"-"`
+	jsStartupSkipped atomic.Bool `json:"-" yaml:"-"`
 
 	// 游戏系统规则模板
 	GameSystemMap *SyncMap[string, *GameSystemTemplate] `json:"-" yaml:"-"`
@@ -376,13 +380,7 @@ func (d *Dice) Init(operator engine.DatabaseOperator, uiWriter *logger.UIWriter)
 	go d.StoreSetup()
 
 	// 创建js运行时
-	if d.Config.JsEnable {
-		loggerInstance.Info("js扩展支持：开启")
-		d.ExtLoopManager = NewJsLoopManager() // 此时不初始化loop，Init才初始化哦
-		d.JsInit()
-	} else {
-		loggerInstance.Info("js扩展支持：关闭")
-	}
+	d.initJsRuntimeForStartup()
 
 	// 在 JS 初始化重建规则模板注册表后恢复扩展包及其模板。
 	d.PackageSetup()
@@ -472,12 +470,7 @@ func (d *Dice) Init(operator engine.DatabaseOperator, uiWriter *logger.UIWriter)
 	go refreshGroupInfo()
 
 	d.ApplyAliveNotice()
-	if d.Config.JsEnable {
-		d.JsBuiltinDigestSet = make(map[string]bool)
-		d.JsLoadScripts()
-	} else {
-		loggerInstance.Info("js扩展支持已关闭，跳过js脚本的加载")
-	}
+	d.loadJsScriptsForStartup()
 
 	// 群组数据在扩展注册表就绪（内置/JS/扩展包）后加载，
 	// 反序列化时即将 activatedExtList 解析为全局共享 ExtInfo 指针
@@ -531,6 +524,52 @@ func (d *Dice) Init(operator engine.DatabaseOperator, uiWriter *logger.UIWriter)
 	d.ResetQuitInactiveCron()
 
 	d.MarkModified()
+}
+
+func (d *Dice) initJsRuntimeForStartup() {
+	if d.Config.JsEnable {
+		if d.SkipJSOnStartup {
+			d.Logger.Warn("js扩展支持：开启（已通过 --skip-js 跳过本次启动的自动加载，原有配置保持不变）")
+			d.ExtLoopManager = NewJsLoopManager()
+			d.JsExtRegistry = new(SyncMap[string, *ExtInfo])
+			return
+		}
+		d.Logger.Info("js扩展支持：开启")
+		d.ExtLoopManager = NewJsLoopManager() // 此时不初始化loop，Init才初始化哦
+		d.JsInit()
+		return
+	}
+	if d.SkipJSOnStartup {
+		d.Logger.Info("已指定 --skip-js，但当前配置中 js 扩展支持处于关闭状态")
+		return
+	}
+	d.Logger.Info("js扩展支持：关闭")
+}
+
+func (d *Dice) loadJsScriptsForStartup() {
+	if d.Config.JsEnable {
+		d.JsBuiltinDigestSet = make(map[string]bool)
+		if d.SkipJSOnStartup {
+			d.ApplyJsStartupSkip()
+			d.Logger.Warn("已按 --skip-js 跳过启动阶段的 JS 脚本自动加载，可通过管理页面查看、禁用、删除或手动重载脚本")
+			return
+		}
+		d.JsLoadScripts()
+		return
+	}
+	d.Logger.Info("js扩展支持已关闭，跳过js脚本的加载")
+}
+
+// ApplyJsStartupSkip 执行 --skip-js 模式下的启动初始化：仅发现脚本元数据并标记本次启动跳过了自动加载。
+func (d *Dice) ApplyJsStartupSkip() {
+	if d.ExtLoopManager == nil {
+		d.ExtLoopManager = NewJsLoopManager()
+	}
+	if d.JsExtRegistry == nil {
+		d.JsExtRegistry = new(SyncMap[string, *ExtInfo])
+	}
+	d.JsDiscoverScriptsOnly()
+	d.jsStartupSkipped.Store(true)
 }
 
 func (d *Dice) rebuildParser(buffer string) *DiceRollParser {
