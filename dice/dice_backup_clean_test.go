@@ -1,6 +1,7 @@
 package dice
 
 import (
+	"archive/zip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -30,6 +31,36 @@ func writeFileWithModTime(t *testing.T, path string, modTime time.Time) {
 	}
 }
 
+func writeValidZipWithModTime(t *testing.T, path string, modTime time.Time) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatalf("create zip %s: %v", path, err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("backup_info.json")
+	if err != nil {
+		_ = zw.Close()
+		_ = f.Close()
+		t.Fatalf("create zip entry %s: %v", path, err)
+	}
+	if _, err := w.Write([]byte(`{"ok":true}`)); err != nil {
+		_ = zw.Close()
+		_ = f.Close()
+		t.Fatalf("write zip entry %s: %v", path, err)
+	}
+	if err := zw.Close(); err != nil {
+		_ = f.Close()
+		t.Fatalf("close zip writer %s: %v", path, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close zip file %s: %v", path, err)
+	}
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		t.Fatalf("chtimes %s: %v", path, err)
+	}
+}
+
 func assertExists(t *testing.T, path string, want bool) {
 	t.Helper()
 	_, err := os.Stat(path)
@@ -50,18 +81,21 @@ func TestBackupCleanByCountIgnoresUnrelatedAndTempFiles(t *testing.T) {
 	validMid := makeValidBackupName("260102_010000", true, 0x1f)
 	validNew := makeValidBackupName("260103_010000", true, 0x1f)
 
-	// 无关文件既有最老的（防止误删），也有最新的（防止占用保留名额导致有效备份被多删）。
+	// 无关文件既有最老的（防止误删），也有最新的（防止占用保留名额导致有效备份被多删）；
+	// 同时包含一个文件名合法但内容不完整/仍在写入的 .zip，确保不会挤占可用备份保留名额。
 	oldNotes := "README.txt"
 	badHashZip := "bak_260101_020000_r1f_deadbeef.zip"
 	tmpIncomplete := validNew + ".tmp"
+	incompleteValidNameZip := makeValidBackupName("260104_010000", true, 0x1f)
 	newestUserFile := "manual_notes.txt"
 
 	writeFileWithModTime(t, filepath.Join(BackupDir, oldNotes), now.Add(-5*time.Hour))
-	writeFileWithModTime(t, filepath.Join(BackupDir, validOld), now.Add(-4*time.Hour))
+	writeValidZipWithModTime(t, filepath.Join(BackupDir, validOld), now.Add(-4*time.Hour))
 	writeFileWithModTime(t, filepath.Join(BackupDir, badHashZip), now.Add(-3*time.Hour))
-	writeFileWithModTime(t, filepath.Join(BackupDir, validMid), now.Add(-2*time.Hour))
+	writeValidZipWithModTime(t, filepath.Join(BackupDir, validMid), now.Add(-2*time.Hour))
 	writeFileWithModTime(t, filepath.Join(BackupDir, tmpIncomplete), now.Add(-90*time.Minute))
-	writeFileWithModTime(t, filepath.Join(BackupDir, validNew), now.Add(-1*time.Hour))
+	writeValidZipWithModTime(t, filepath.Join(BackupDir, validNew), now.Add(-1*time.Hour))
+	writeFileWithModTime(t, filepath.Join(BackupDir, incompleteValidNameZip), now.Add(-10*time.Minute))
 	writeFileWithModTime(t, filepath.Join(BackupDir, newestUserFile), now.Add(-5*time.Minute))
 
 	dm := &DiceManager{
@@ -74,15 +108,16 @@ func TestBackupCleanByCountIgnoresUnrelatedAndTempFiles(t *testing.T) {
 		t.Fatalf("BackupClean(ByCount): %v", err)
 	}
 
-	// 仅最旧的 1 份有效备份应被删除，保留最新的 2 份有效备份。
+	// 仅最旧的 1 份有效备份应被删除，保留最新的 2 份完整有效备份。
 	assertExists(t, filepath.Join(BackupDir, validOld), false)
 	assertExists(t, filepath.Join(BackupDir, validMid), true)
 	assertExists(t, filepath.Join(BackupDir, validNew), true)
 
-	// 所有无关文件、错误校验和文件、临时文件都必须原样保留。
+	// 所有无关文件、错误校验和文件、临时文件及未完成 ZIP 都必须原样保留且不挤占名额。
 	assertExists(t, filepath.Join(BackupDir, oldNotes), true)
 	assertExists(t, filepath.Join(BackupDir, badHashZip), true)
 	assertExists(t, filepath.Join(BackupDir, tmpIncomplete), true)
+	assertExists(t, filepath.Join(BackupDir, incompleteValidNameZip), true)
 	assertExists(t, filepath.Join(BackupDir, newestUserFile), true)
 }
 
@@ -100,8 +135,8 @@ func TestBackupCleanByTimeIgnoresUnrelatedAndTempFiles(t *testing.T) {
 
 	writeFileWithModTime(t, filepath.Join(BackupDir, expiredNote), now.Add(-72*time.Hour))
 	writeFileWithModTime(t, filepath.Join(BackupDir, expiredTmp), now.Add(-72*time.Hour))
-	writeFileWithModTime(t, filepath.Join(BackupDir, expiredBackup), now.Add(-72*time.Hour))
-	writeFileWithModTime(t, filepath.Join(BackupDir, freshBackup), now.Add(-1*time.Hour))
+	writeValidZipWithModTime(t, filepath.Join(BackupDir, expiredBackup), now.Add(-72*time.Hour))
+	writeValidZipWithModTime(t, filepath.Join(BackupDir, freshBackup), now.Add(-1*time.Hour))
 
 	dm := &DiceManager{
 		BackupCleanStrategy: BackupCleanStrategyByTime,

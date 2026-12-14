@@ -1,6 +1,7 @@
 package dice
 
 import (
+	stdzip "archive/zip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -111,6 +112,17 @@ func ParseBackupFilename(name string) (uint64, bool) {
 func IsValidBackupFilename(name string) bool {
 	_, ok := ParseBackupFilename(name)
 	return ok
+}
+
+// isCompleteBackupZip 通过校验 ZIP 中央目录判断备份压缩包是否已写入完整，
+// 避免正在写入或中途崩溃残留的残缺文件挤占保留数量。
+func isCompleteBackupZip(path string) bool {
+	reader, err := stdzip.OpenReader(path)
+	if err != nil {
+		return false
+	}
+	_ = reader.Close()
+	return true
 }
 
 func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error) {
@@ -437,6 +449,9 @@ func (dm *DiceManager) BackupClean(fromAuto bool) (err error) {
 			continue
 		}
 		if !IsValidBackupFilename(f.Name()) {
+			continue
+		}
+		if !isCompleteBackupZip(filepath.Join(BackupDir, f.Name())) {
 			continue
 		}
 		if fi, err := f.Info(); err == nil && fi.Mode().IsRegular() {
