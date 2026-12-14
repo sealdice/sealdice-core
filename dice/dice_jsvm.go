@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,7 +103,11 @@ func (d *Dice) JsScriptListSnapshot() ([]JsScriptInfo, map[string]bool) {
 		if info == nil {
 			continue
 		}
-		scripts = append(scripts, *info)
+		cp := *info
+		cp.Grant = slices.Clone(info.Grant)
+		cp.UpdateUrls = slices.Clone(info.UpdateUrls)
+		cp.Depends = slices.Clone(info.Depends)
+		scripts = append(scripts, cp)
 	}
 	digests := make(map[string]bool, len(d.JsBuiltinDigestSet))
 	for k, v := range d.JsBuiltinDigestSet {
@@ -111,17 +116,31 @@ func (d *Dice) JsScriptListSnapshot() ([]JsScriptInfo, map[string]bool) {
 	return scripts, digests
 }
 
-// JsFindScriptByFilename 按文件名并发安全查找脚本元信息。
+// JsFindScriptByFilename 按文件名并发安全查找脚本元信息副本。
 func (d *Dice) JsFindScriptByFilename(filename string) *JsScriptInfo {
 	d.jsScriptListMu.RLock()
 	defer d.jsScriptListMu.RUnlock()
 
 	for _, info := range d.JsScriptList {
 		if info != nil && info.Filename == filename {
-			return info
+			cp := *info
+			cp.Grant = slices.Clone(info.Grant)
+			cp.UpdateUrls = slices.Clone(info.UpdateUrls)
+			cp.Depends = slices.Clone(info.Depends)
+			return &cp
 		}
 	}
 	return nil
+}
+
+func (d *Dice) isJsScriptEnabled(jsInfo *JsScriptInfo) bool {
+	if jsInfo == nil {
+		return false
+	}
+	d.jsScriptListMu.RLock()
+	enabled := jsInfo.Enable
+	d.jsScriptListMu.RUnlock()
+	return enabled
 }
 
 func (d *Dice) JsInit() {
@@ -792,10 +811,16 @@ func (d *Dice) jsClearRuntime(preserveScriptList bool) {
 	// 注意：不标记 wrapper 为 IsDeleted，否则重载期间消息到达会导致 wrapper 被移除
 	// IsDeleted 只在 JsDelete/ExtRemove（永久删除脚本）时设置
 
-	// 1. 先停止定时任务并等待运行中的回调退出，防止旧任务继续派发。
+	// 1. 先停止定时任务并有界等待运行中的回调退出，防止旧任务继续派发，同时避免卡死的定时任务无限阻塞重载/中断。
 	if d.JsScriptCron != nil {
 		ctx := d.JsScriptCron.Stop()
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+			if d.Logger != nil {
+				d.Logger.Warn("停止 JS 定时任务等待超时，将在后台继续等待其自行退出")
+			}
+		}
 		d.JsScriptCron = nil
 	}
 
@@ -996,6 +1021,11 @@ func (d *Dice) discoverJsScripts() []*JsScriptInfo {
 	}
 
 	d.jsScriptListMu.Lock()
+	for _, info := range discovered {
+		if info != nil && info.ErrText == "" {
+			info.Enable = !(&d.Config).DisabledJsScripts[info.Name]
+		}
+	}
 	d.JsBuiltinDigestSet = builtinDigests
 	d.JsScriptList = discovered
 	d.jsScriptListMu.Unlock()
@@ -1068,7 +1098,7 @@ func (d *Dice) jsLoadScriptsWithManager(
 	skipMap, skippedList := computeSkippedJsScripts(sortedJsInfos, skipTargets)
 	totalToLoad := 0
 	for _, jsInfo := range sortedJsInfos {
-		if jsInfo == nil || !jsInfo.Enable {
+		if !d.isJsScriptEnabled(jsInfo) {
 			continue
 		}
 		if _, isSkipped := skipMap[jsInfo]; isSkipped {
@@ -1086,7 +1116,7 @@ func (d *Dice) jsLoadScriptsWithManager(
 		if jsInfo == nil {
 			continue
 		}
-		if !jsInfo.Enable {
+		if !d.isJsScriptEnabled(jsInfo) {
 			d.Logger.Infof("脚本<%s>已被禁用，跳过加载", jsInfo.Name)
 			continue
 		}
@@ -1392,7 +1422,8 @@ func (d *Dice) JsExtSettingVacuum() {
 	// 另外, 对于已经删除/禁用的JS, ExtDefaultSetting中的ExtItem指针可能是nil
 
 	jsMap := map[string]bool{}
-	for _, jsInfo := range d.JsScriptList {
+	scripts, _ := d.JsScriptListSnapshot()
+	for _, jsInfo := range scripts {
 		jsMap[jsInfo.Name] = true
 	}
 
@@ -1631,13 +1662,16 @@ func (d *Dice) jsParseMetaInto(target *[]*JsScriptInfo, s string, installTime ti
 		jsInfo.ErrText = strings.Join(errMsg, "\n")
 		return nil, errors.New(strings.Join(errMsg, "|"))
 	}
-	jsInfo.Enable = !(&d.Config).DisabledJsScripts[jsInfo.Name]
+	d.jsScriptListMu.RLock()
+	disabled := (&d.Config).DisabledJsScripts[jsInfo.Name]
+	d.jsScriptListMu.RUnlock()
+	jsInfo.Enable = !disabled
 	return jsInfo, nil
 }
 
 func (d *Dice) JsLoadScriptRaw(jsInfo *JsScriptInfo) {
 	var err error
-	if jsInfo.Enable {
+	if d.isJsScriptEnabled(jsInfo) {
 		d.JsLoadingScript = jsInfo
 		var targetPath string
 		if jsInfo.needCompiled {
@@ -1659,8 +1693,7 @@ func (d *Dice) JsLoadScriptRaw(jsInfo *JsScriptInfo) {
 
 	if err != nil {
 		errText := err.Error()
-		jsInfo.ErrText = errText
-		jsInfo.Enable = false
+		d.recordJsScriptError(jsInfo, errText)
 		d.Logger.Error("读取脚本失败(解析失败): ", errText)
 	}
 }
@@ -1757,11 +1790,11 @@ func JsDelete(d *Dice, jsInfo *JsScriptInfo) {
 }
 
 func JsEnable(d *Dice, jsInfoName string) {
+	d.jsScriptListMu.Lock()
 	if (&d.Config).DisabledJsScripts == nil {
 		(&d.Config).DisabledJsScripts = make(map[string]bool)
 	}
 	delete((&d.Config).DisabledJsScripts, jsInfoName)
-	d.jsScriptListMu.Lock()
 	for _, jsInfo := range d.JsScriptList {
 		if jsInfo != nil && jsInfo.Name == jsInfoName {
 			jsInfo.Enable = true
@@ -1773,11 +1806,11 @@ func JsEnable(d *Dice, jsInfoName string) {
 }
 
 func JsDisable(d *Dice, jsInfoName string) {
+	d.jsScriptListMu.Lock()
 	if (&d.Config).DisabledJsScripts == nil {
 		(&d.Config).DisabledJsScripts = make(map[string]bool)
 	}
 	(&d.Config).DisabledJsScripts[jsInfoName] = true
-	d.jsScriptListMu.Lock()
 	for _, jsInfo := range d.JsScriptList {
 		if jsInfo != nil && jsInfo.Name == jsInfoName {
 			jsInfo.Enable = false

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -529,4 +530,71 @@ while (true) {}
 	if d.Config.JsEnable {
 		t.Fatal("expected JsEnable restored to false when reload was interrupted")
 	}
+}
+
+func TestJsScriptListSnapshotClonesSlices(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := newJSReloadTestDice(t)
+	d.jsScriptListMu.Lock()
+	d.JsScriptList = []*JsScriptInfo{
+		{
+			Name:       "CloneTarget",
+			Filename:   "./scripts/clone.js",
+			Grant:      []string{"net"},
+			UpdateUrls: []string{"https://example.com/a.js"},
+			Depends:    []JsScriptDepends{{Author: "A", Name: "B", RawKey: "A:B"}},
+		},
+	}
+	d.jsScriptListMu.Unlock()
+
+	snap, _ := d.JsScriptListSnapshot()
+	if len(snap) != 1 {
+		t.Fatalf("expected 1 script in snapshot, got %d", len(snap))
+	}
+	snap[0].Grant[0] = "mutated"
+	snap[0].UpdateUrls[0] = "https://mutated.example/b.js"
+	snap[0].Depends[0].Name = "Mutated"
+
+	found := d.JsFindScriptByFilename("./scripts/clone.js")
+	if found == nil {
+		t.Fatal("expected script found by filename")
+	}
+	if found.Grant[0] != "net" || found.UpdateUrls[0] != "https://example.com/a.js" || found.Depends[0].Name != "B" {
+		t.Fatalf("expected snapshot slice mutation not to affect stored metadata, got %+v", found)
+	}
+}
+
+func TestDisabledJsScriptsConcurrentWithDiscovery(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := newJSReloadTestDice(t)
+	scriptPath := writeTestJSScript(t, d, "race_target.js", `// ==UserScript==
+// @name RaceTarget
+// @author Alice
+// @version 1.0.0
+// ==/UserScript==
+`)
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			JsDisable(d, "RaceTarget")
+			JsEnable(d, "RaceTarget")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			_ = d.discoverJsScripts()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			_, _ = d.JsScriptListSnapshot()
+			_ = d.JsFindScriptByFilename(scriptPath)
+		}
+	}()
+	wg.Wait()
 }
