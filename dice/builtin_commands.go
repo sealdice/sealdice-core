@@ -2526,6 +2526,8 @@ func (d *Dice) registerCoreCommands() {
 							}
 							if err := am.SaveItem(attrs); err != nil {
 								ctx.Dice.Logger.Error("保存数据失败", err.Error())
+								ReplyToSender(ctx, msg, "保存数据失败，请稍后重试")
+								return CmdExecuteResult{Matched: true, Solved: true}
 							}
 							ReplyToSender(ctx, msg, "操作完成")
 						} else {

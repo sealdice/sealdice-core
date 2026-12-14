@@ -688,19 +688,109 @@ func TestAttrsSaveItemAndSaveToDBPreserveDirtyOnConcurrentWrite(t *testing.T) {
 		}
 		item.SetName("直写名")
 		item.Store("luck", ds.NewIntVal(50))
-		item.SaveToDB(db)
 
-		if !item.IsSavedSnapshot() {
-			t.Fatal("expected SaveToDB to mark item saved when unmodified")
+		enteredPut := make(chan struct{})
+		releasePut := make(chan struct{})
+		var putCalls atomic.Int32
+		am.putByIDFn = func(operator engine.DatabaseOperator, id string, data []byte, name, sheetType string) error {
+			if putCalls.Add(1) == 1 {
+				close(enteredPut)
+				<-releasePut
+			}
+			return service.AttrsPutById(operator, id, data, name, sheetType)
+		}
+
+		doneCh := make(chan struct{})
+		go func() {
+			item.SaveToDB(db)
+			close(doneCh)
+		}()
+
+		<-enteredPut
+		// 直接调用 SaveToDB 写库期间发生并发修改，旧快照落盘后不得清除脏标记。
+		item.Store("luck", ds.NewIntVal(88))
+		close(releasePut)
+		<-doneCh
+
+		if item.IsSavedSnapshot() {
+			t.Fatal("expected SaveToDB to keep item dirty after concurrent Store during write")
+		}
+
+		am.putByIDFn = nil
+		if saveErr := am.CheckForSave(); saveErr != nil {
+			t.Fatalf("CheckForSave failed: %v", saveErr)
 		}
 		row, dict := loadPersistedAttrsDict(t, db, cardID)
 		if row.Name != "直写名" {
 			t.Fatalf("expected persisted name=直写名, got %q", row.Name)
 		}
-		if v, ok := dict.Load("luck"); !ok || v.ToString() != "50" {
-			t.Fatalf("expected luck=50 persisted, got %v (ok=%v)", v, ok)
+		if v, ok := dict.Load("luck"); !ok || v.ToString() != "88" {
+			t.Fatalf("expected luck=88 persisted, got %v (ok=%v)", v, ok)
+		}
+
+		// 删除后已驱逐对象再次直接调用 SaveToDB，不得在数据库中复活该记录。
+		if delErr := am.CharDelete(cardID); delErr != nil {
+			t.Fatalf("CharDelete failed: %v", delErr)
+		}
+		item.SaveToDB(db)
+		deletedRow, deletedDict := loadPersistedAttrsDict(t, db, cardID)
+		if deletedDict != nil || (deletedRow != nil && deletedRow.Id != "") {
+			t.Fatalf("expected evicted SaveToDB not to resurrect deleted row, got %+v", deletedRow)
 		}
 	})
+}
+
+func TestAttrsMigrateCachedEntriesPreservesExistingTarget(t *testing.T) {
+	db := newAttrsTestDB(t)
+	am := &AttrsManager{db: db}
+
+	oldItem, err := am.LoadById("old-group-user")
+	if err != nil {
+		t.Fatalf("LoadById old failed: %v", err)
+	}
+	oldItem.Store("hp", ds.NewIntVal(10))
+
+	// 场景 1：目标新键不存在，迁移应安全重命名并递增 revision。
+	am.MigrateCachedEntries(map[string]string{"old-group-user": "旧卡新名"}, func(id string) string {
+		if id == "old-group-user" {
+			return "new-group-user"
+		}
+		return id
+	})
+	if cur, ok := am.m.Load("old-group-user"); ok || cur != nil {
+		t.Fatalf("expected old key removed after migration, got %+v", cur)
+	}
+	moved, ok := am.m.Load("new-group-user")
+	if !ok || moved != oldItem {
+		t.Fatalf("expected item moved to new key, got ok=%v ptr=%p", ok, moved)
+	}
+	if moved.GetID() != "new-group-user" || moved.GetName() != "旧卡新名" {
+		t.Fatalf("unexpected migrated metadata: id=%q name=%q", moved.GetID(), moved.GetName())
+	}
+
+	// 场景 2：目标新键已有活跃缓存条目，迁移不得覆盖活跃条目。
+	legacyItem, err := am.LoadById("legacy-2")
+	if err != nil {
+		t.Fatalf("LoadById legacy-2 failed: %v", err)
+	}
+	liveTarget, err := am.LoadById("target-2")
+	if err != nil {
+		t.Fatalf("LoadById target-2 failed: %v", err)
+	}
+	liveTarget.Store("str", ds.NewIntVal(95))
+
+	am.MigrateCachedEntries(nil, func(id string) string {
+		if id == "legacy-2" {
+			return "target-2"
+		}
+		return id
+	})
+	if cur, exists := am.m.Load("target-2"); !exists || cur != liveTarget {
+		t.Fatalf("expected existing live target entry preserved, got exists=%v ptr=%p want=%p", exists, cur, liveTarget)
+	}
+	if !legacyItem.isEvicted() {
+		t.Fatal("expected superseded legacy item marked evicted")
+	}
 }
 
 func TestAttrsItemNilValueMapAndConcurrentSafety(t *testing.T) {
@@ -771,10 +861,14 @@ func TestAttrsManagerConcurrentStress(t *testing.T) {
 					item.SetName(fmt.Sprintf("name_%d", step))
 				}
 				if step%11 == 0 {
-					_ = am.SaveItem(item)
+					if saveErr := am.SaveItem(item); saveErr != nil {
+						t.Errorf("SaveItem(%s) error: %v", id, saveErr)
+					}
 				}
 				if step%13 == 0 {
-					_ = am.CharDelete(id)
+					if delErr := am.CharDelete(id); delErr != nil {
+						t.Errorf("CharDelete(%s) error: %v", id, delErr)
+					}
 				}
 			}
 		}(w)
@@ -785,13 +879,17 @@ func TestAttrsManagerConcurrentStress(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 15 {
-			_ = am.CheckForSave()
+			if saveErr := am.CheckForSave(); saveErr != nil {
+				t.Errorf("CheckForSave error: %v", saveErr)
+			}
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		for range 15 {
-			_ = am.CheckAndFreeUnused()
+			if freeErr := am.CheckAndFreeUnused(); freeErr != nil {
+				t.Errorf("CheckAndFreeUnused error: %v", freeErr)
+			}
 		}
 	}()
 

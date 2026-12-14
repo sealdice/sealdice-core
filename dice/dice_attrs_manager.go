@@ -42,10 +42,32 @@ type AttrsManager struct {
 	deleteByIDFn  func(operator engine.DatabaseOperator, id string) error
 }
 
-func (am *AttrsManager) keyLock(id string) *sync.Mutex {
+func (am *AttrsManager) keyStripeIndex(id string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(id))
-	return &am.keyStripes[h.Sum32()%attrsKeyStripeCount]
+	return h.Sum32() % attrsKeyStripeCount
+}
+
+func (am *AttrsManager) keyLock(id string) *sync.Mutex {
+	return &am.keyStripes[am.keyStripeIndex(id)]
+}
+
+func (am *AttrsManager) lockTwoKeys(id1, id2 string) func() {
+	s1 := am.keyStripeIndex(id1)
+	s2 := am.keyStripeIndex(id2)
+	if s1 == s2 {
+		am.keyStripes[s1].Lock()
+		return func() { am.keyStripes[s1].Unlock() }
+	}
+	if s1 > s2 {
+		s1, s2 = s2, s1
+	}
+	am.keyStripes[s1].Lock()
+	am.keyStripes[s2].Lock()
+	return func() {
+		am.keyStripes[s2].Unlock()
+		am.keyStripes[s1].Unlock()
+	}
 }
 
 func (am *AttrsManager) getIdleTimeout() time.Duration {
@@ -200,7 +222,90 @@ func (am *AttrsManager) SaveItem(item *AttributesItem) error {
 	if item.isEvicted() {
 		return nil
 	}
+	itemID := item.GetID()
+	if cur, ok := am.m.Load(itemID); !ok || cur != item {
+		return nil
+	}
 	return item.saveToDBWithErr(am.db, am.putByIDFn)
+}
+
+// SyncCachedCharacterName 在持久化与分片锁协调下同步单条缓存角色名，避免与在途保存竞态。
+func (am *AttrsManager) SyncCachedCharacterName(id, name string) {
+	if am == nil || id == "" {
+		return
+	}
+	am.persistMu.Lock()
+	defer am.persistMu.Unlock()
+
+	keyMu := am.keyLock(id)
+	keyMu.Lock()
+	defer keyMu.Unlock()
+
+	if item, ok := am.m.Load(id); ok && item != nil {
+		item.SyncNameSaved(name)
+	}
+}
+
+// MigrateCachedEntries 在持久化与分片锁协调下执行身份迁移期间的缓存名称同步与键迁移，
+// 防止覆盖目标新 ID 上已并发加载的新条目，并使迁移前的在途快照版本号失效。
+func (am *AttrsManager) MigrateCachedEntries(characterNames map[string]string, renameFn func(oldID string) string) {
+	if am == nil {
+		return
+	}
+	am.persistMu.Lock()
+	defer am.persistMu.Unlock()
+
+	type moveEntry struct {
+		oldID string
+		newID string
+		item  *AttributesItem
+	}
+	var moves []moveEntry
+	var nameIDs []string
+	am.m.Range(func(id string, item *AttributesItem) bool {
+		if item == nil {
+			return true
+		}
+		if _, ok := characterNames[id]; ok {
+			nameIDs = append(nameIDs, id)
+		}
+		if renameFn != nil {
+			if newID := renameFn(id); newID != "" && newID != id {
+				moves = append(moves, moveEntry{oldID: id, newID: newID, item: item})
+			}
+		}
+		return true
+	})
+
+	for _, id := range nameIDs {
+		newName, ok := characterNames[id]
+		if !ok {
+			continue
+		}
+		keyMu := am.keyLock(id)
+		keyMu.Lock()
+		if item, exists := am.m.Load(id); exists && item != nil {
+			item.SyncNameSaved(newName)
+		}
+		keyMu.Unlock()
+	}
+
+	for _, entry := range moves {
+		unlock := am.lockTwoKeys(entry.oldID, entry.newID)
+		curOld, ok := am.m.Load(entry.oldID)
+		if ok && curOld == entry.item {
+			if curNew, existsNew := am.m.Load(entry.newID); existsNew && curNew != nil && curNew != curOld {
+				// 目标新 ID 已有活跃缓存条目，不覆盖新条目，仅淘汰旧键。
+				curOld.markEvicted()
+				am.m.Delete(entry.oldID)
+			} else {
+				am.m.Delete(entry.oldID)
+				curOld.SetID(entry.newID)
+				am.m.Store(entry.newID, curOld)
+			}
+		}
+		unlock()
+	}
 }
 
 // LoadById 数据加载，负责以下数据
@@ -241,6 +346,7 @@ func (am *AttrsManager) LoadById(id string) (*AttributesItem, error) {
 					dd.Dict = &ds.ValueMap{}
 				}
 				i := &AttributesItem{
+					manager:      am,
 					ID:           id,
 					valueMap:     dd.Dict,
 					Name:         data.Name,
@@ -264,6 +370,7 @@ func (am *AttrsManager) LoadById(id string) (*AttributesItem, error) {
 	// 可能需要ctx了
 	now := time.Now().Unix()
 	i := &AttributesItem{
+		manager:          am,
 		ID:               id,
 		valueMap:         &ds.ValueMap{},
 		LastModifiedTime: now,
@@ -498,6 +605,7 @@ func (am *AttrsManager) CharUnbindAll(id string) []string {
 // AttributesItem 这是一个人物卡对象
 type AttributesItem struct {
 	mu       sync.RWMutex
+	manager  *AttrsManager
 	revision uint64 // 每次有效修改单调递增，用于保存成功后条件清除脏状态
 	touchSeq uint64 // 每次读取、命中或修改单调递增，防止回收误驱逐活跃对象
 	evicted  bool   // 已从缓存驱逐或删除
@@ -550,19 +658,38 @@ func (i *AttributesItem) IsSavedSnapshot() bool {
 	return saved
 }
 
-// MarkSaved 并发安全标记当前对象已保存。
+// MarkSaved 并发安全标记当前对象已保存，并递增版本号使在途旧快照失效。
 func (i *AttributesItem) MarkSaved() {
 	i.mu.Lock()
+	i.revision++
 	i.IsSaved = true
 	i.mu.Unlock()
 }
 
-// SyncNameSaved 并发安全同步已落盘的角色名称并保持已保存状态（用于数据迁移）。
+// SyncNameSaved 并发安全同步已落盘的角色名称并保持已保存状态（用于数据迁移），同时递增版本号使旧快照失效。
 func (i *AttributesItem) SyncNameSaved(name string) {
 	i.mu.Lock()
-	i.Name = name
-	i.IsSaved = true
+	if !i.evicted {
+		i.Name = name
+		i.revision++
+		i.IsSaved = true
+	}
 	i.mu.Unlock()
+}
+
+// GetID 并发安全读取角色卡 ID。
+func (i *AttributesItem) GetID() string {
+	i.mu.RLock()
+	id := i.ID
+	i.mu.RUnlock()
+	return id
+}
+
+func (i *AttributesItem) getManager() *AttrsManager {
+	i.mu.RLock()
+	mgr := i.manager
+	i.mu.RUnlock()
+	return mgr
 }
 
 // GetMeta 并发安全读取角色卡名称与规则类型。
@@ -589,10 +716,11 @@ func (i *AttributesItem) GetSheetType() string {
 	return sheetType
 }
 
-// SetID 并发安全更新角色卡 ID（用于数据迁移）。
+// SetID 并发安全更新角色卡 ID（用于数据迁移），同时递增版本号使旧快照失效。
 func (i *AttributesItem) SetID(id string) {
 	i.mu.Lock()
 	i.ID = id
+	i.revision++
 	i.mu.Unlock()
 }
 
@@ -707,6 +835,10 @@ func (i *AttributesItem) saveToDBWithErr(db engine.DatabaseOperator, putFn func(
 		return errors.New("数据库尚未初始化")
 	}
 	i.mu.RLock()
+	if i.evicted {
+		i.mu.RUnlock()
+		return nil
+	}
 	saveModel, snapRev, err := i.snapshotAllLocked()
 	i.mu.RUnlock()
 	if err != nil {
@@ -725,6 +857,14 @@ func (i *AttributesItem) saveToDBWithErr(db engine.DatabaseOperator, putFn func(
 }
 
 func (i *AttributesItem) SaveToDB(db engine.DatabaseOperator) {
+	// 若对象归属于 AttrsManager 且指向同一数据库，经由 SaveItem 统一走 persistMu 与缓存身份校验，
+	// 避免与定时批量保存或 CharDelete 竞态覆盖/复活。
+	if mgr := i.getManager(); mgr != nil && (db == mgr.db || mgr.putByIDFn != nil) {
+		if err := mgr.SaveItem(i); err != nil {
+			logger.M().Error("保存数据失败", err.Error())
+		}
+		return
+	}
 	// 使用事务写入
 	if err := i.saveToDBWithErr(db, nil); err != nil {
 		logger.M().Error("保存数据失败", err.Error())
