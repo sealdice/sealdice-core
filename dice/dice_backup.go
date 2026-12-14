@@ -173,7 +173,31 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 		}
 	}
 
-	backupDir := func(path string, info fs.FileInfo, _ error) error {
+	handleWalkErr := func(targetDice *Dice, path string, err error) bool {
+		if err == nil {
+			return false
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			if targetDice != nil {
+				targetDice.Logger.Warnf("备份目录遍历跳过不存在路径: %s", path)
+			} else {
+				logger.Warnf("备份目录遍历跳过不存在路径: %s", path)
+			}
+			return true
+		}
+		if targetDice != nil {
+			targetDice.Logger.Errorf("备份目录遍历失败: %s, 原因: %v", path, err)
+		} else {
+			logger.Errorf("备份目录遍历失败: %s, 原因: %v", path, err)
+		}
+		recordBackupErr(err)
+		return true
+	}
+
+	backupDir := func(path string, info fs.FileInfo, err error) error {
+		if handleWalkErr(nil, path, err) || info == nil {
+			return nil
+		}
 		if !info.IsDir() {
 			backup(nil, path)
 		}
@@ -183,21 +207,28 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 	backup(nil, "data/dice.yaml")
 
 	if sel&BackupSelectionDecks != 0 {
-		cfgGlb.Decks = true
-		_ = filepath.Walk("data/decks", func(path string, info fs.FileInfo, _ error) error {
-			if !info.IsDir() {
-				backup(nil, path)
-				return nil
-			}
-			base := filepath.Base(path)
-			// 跳过 deck 压缩包解压出的目录
-			if strings.HasPrefix(base, "_") && strings.HasSuffix(base, ".deck") {
-				if fileOK(filepath.Join(filepath.Dir(path), base[1:])) {
-					return filepath.SkipDir
+		if !dirOK("data/decks") {
+			logger.Warn("备份 decks 失败: 不存在或不是目录")
+		} else {
+			cfgGlb.Decks = true
+			_ = filepath.Walk("data/decks", func(path string, info fs.FileInfo, err error) error {
+				if handleWalkErr(nil, path, err) || info == nil {
+					return nil
 				}
-			}
-			return nil
-		})
+				if !info.IsDir() {
+					backup(nil, path)
+					return nil
+				}
+				base := filepath.Base(path)
+				// 跳过 deck 压缩包解压出的目录
+				if strings.HasPrefix(base, "_") && strings.HasSuffix(base, ".deck") {
+					if fileOK(filepath.Join(filepath.Dir(path), base[1:])) {
+						return filepath.SkipDir
+					}
+				}
+				return nil
+			})
+		}
 	}
 
 	if sel&BackupSelectionHelpDoc != 0 {
@@ -274,24 +305,32 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 
 	backup(d, filepath.Join(dataDir, "configs/text-template.yaml"))
 
-	_ = filepath.WalkDir(filepath.Join(dataDir, "extensions/reply"), func(path string, info fs.DirEntry, _ error) error {
-		// NOTE(Xiangze Li): copied from dice.ReplyReload. Should extract as function, but I'm lazy
-		if info.IsDir() {
-			if strings.EqualFold(info.Name(), "assets") || strings.EqualFold(info.Name(), "images") {
-				return fs.SkipDir
+	replyDir := filepath.Join(dataDir, "extensions/reply")
+	if !dirOK(replyDir) {
+		d.Logger.Warn("备份 reply 失败: 不存在或不是目录")
+	} else {
+		_ = filepath.WalkDir(replyDir, func(path string, info fs.DirEntry, err error) error {
+			if handleWalkErr(d, path, err) || info == nil {
+				return nil
+			}
+			// NOTE(Xiangze Li): copied from dice.ReplyReload. Should extract as function, but I'm lazy
+			if info.IsDir() {
+				if strings.EqualFold(info.Name(), "assets") || strings.EqualFold(info.Name(), "images") {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if strings.HasPrefix(info.Name(), ".reply") || info.Name() == "info.yaml" {
+				return nil
+			}
+
+			ext := filepath.Ext(path)
+			if ext == ".yaml" || ext == "" {
+				backup(d, path)
 			}
 			return nil
-		}
-		if strings.HasPrefix(info.Name(), ".reply") || info.Name() == "info.yaml" {
-			return nil
-		}
-
-		ext := filepath.Ext(path)
-		if ext == ".yaml" || ext == "" {
-			backup(d, path)
-		}
-		return nil
-	})
+		})
+	}
 
 	for _, i := range d.ImSession.EndPoints {
 		if i.Platform == "QQ" {
@@ -311,31 +350,46 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 	}
 
 	if withJS {
-		_ = filepath.WalkDir(filepath.Join(dataDir, "scripts"), func(path string, info fs.DirEntry, _ error) error {
-			if info.IsDir() {
-				if info.Name() == "_builtin" {
-					return filepath.SkipDir
+		scriptsDir := filepath.Join(dataDir, "scripts")
+		if !dirOK(scriptsDir) {
+			d.Logger.Warn("备份 scripts 失败: 不存在或不是目录")
+		} else {
+			_ = filepath.WalkDir(scriptsDir, func(path string, info fs.DirEntry, err error) error {
+				if handleWalkErr(d, path, err) || info == nil {
+					return nil
 				}
-				return nil
-			}
-			if filepath.Ext(info.Name()) == ".js" {
-				backup(d, path)
-			}
-			return nil
-		})
-		extDataDir := filepath.Join(dataDir, "extensions")
-		_ = filepath.WalkDir(extDataDir, func(path string, info fs.DirEntry, err error) error {
-			if info.IsDir() {
-				if filepath.Dir(path) == extDataDir {
-					if ext := d.ExtFind(info.Name(), false); ext == nil || !ext.IsJsExt {
+				if info.IsDir() {
+					if info.Name() == "_builtin" {
 						return filepath.SkipDir
 					}
+					return nil
+				}
+				if filepath.Ext(info.Name()) == ".js" {
+					backup(d, path)
 				}
 				return nil
-			}
-			backup(d, path)
-			return nil
-		})
+			})
+		}
+		extDataDir := filepath.Join(dataDir, "extensions")
+		if !dirOK(extDataDir) {
+			d.Logger.Warn("备份 extensions 失败: 不存在或不是目录")
+		} else {
+			_ = filepath.WalkDir(extDataDir, func(path string, info fs.DirEntry, err error) error {
+				if handleWalkErr(d, path, err) || info == nil {
+					return nil
+				}
+				if info.IsDir() {
+					if filepath.Dir(path) == extDataDir {
+						if ext := d.ExtFind(info.Name(), false); ext == nil || !ext.IsJsExt {
+							return filepath.SkipDir
+						}
+					}
+					return nil
+				}
+				backup(d, path)
+				return nil
+			})
+		}
 	}
 
 	// 写入文件信息
@@ -390,7 +444,11 @@ func (dm *DiceManager) BackupClean(fromAuto bool) (err error) {
 		return err
 	}
 	defer func() { _ = backupDir.Close() }()
-	if i, _ := backupDir.Stat(); !i.IsDir() {
+	info, statErr := backupDir.Stat()
+	if statErr != nil {
+		return statErr
+	}
+	if !info.IsDir() {
 		return fmt.Errorf("backup directory %q is not a directory", BackupDir)
 	}
 
