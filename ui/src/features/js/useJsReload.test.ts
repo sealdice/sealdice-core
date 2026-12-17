@@ -227,4 +227,250 @@ describe('useJsReload', () => {
     expect(api.status.value.opId).toBe('js-reload-99');
     expect(api.isBusy.value).toBe(true);
   });
+
+  it('reload 请求与状态轮询同时发生网络错误时停止轮询，不陷入无限重试', async () => {
+    vi.useFakeTimers();
+    let statusCalls = 0;
+
+    client.instance.defaults.adapter = async config => {
+      const path = new URL(config.url!, 'http://local').pathname;
+      if (path.endsWith('/js/reload/status')) {
+        statusCalls++;
+        if (statusCalls === 1) {
+          return okResponse(config, {
+            state: 'idle',
+            opId: '',
+            trigger: '',
+            loopVersion: 0,
+            startedAt: 0,
+            finishedAt: 0,
+            elapsedMs: 0,
+            totalScripts: 0,
+            loadedScripts: 0,
+            currentIndex: 0,
+            interruptRequested: false,
+            interruptRequestedAt: 0,
+            runtimeActive: true,
+            keepStopped: false,
+            skippedScripts: [],
+            message: '',
+          });
+        }
+        throw new Error('network error');
+      }
+      if (path.endsWith('/js/reload') && config.method === 'post') {
+        throw new Error('reload failed');
+      }
+      return okResponse(config, {});
+    };
+
+    const { api } = mountUseJsReload();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(api.status.value.state).toBe('idle');
+
+    await expect(api.reload()).rejects.toThrow('reload failed');
+    expect(api.reloadingAction.value).toBe(false);
+
+    const callsAfterSettled = statusCalls;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(statusCalls).toBe(callsAfterSettled);
+  });
+
+  it('组件卸载时若在途状态请求稍后返回 loading，不复活轮询与计时器', async () => {
+    vi.useFakeTimers();
+    let statusCalls = 0;
+    let resolveInitialStatus!: () => void;
+
+    client.instance.defaults.adapter = async config => {
+      const path = new URL(config.url!, 'http://local').pathname;
+      if (path.endsWith('/js/reload/status')) {
+        statusCalls++;
+        await new Promise<void>(resolve => {
+          resolveInitialStatus = resolve;
+        });
+        return okResponse(config, {
+          state: 'loading',
+          opId: 'js-reload-unmount',
+          trigger: 'web',
+          loopVersion: 1,
+          startedAt: Date.now() - 1000,
+          finishedAt: 0,
+          elapsedMs: 1000,
+          totalScripts: 2,
+          loadedScripts: 0,
+          currentIndex: 1,
+          interruptRequested: false,
+          interruptRequestedAt: 0,
+          runtimeActive: false,
+          keepStopped: false,
+          skippedScripts: [],
+          message: 'loading',
+        });
+      }
+      return okResponse(config, {});
+    };
+
+    const { api } = mountUseJsReload();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(statusCalls).toBe(1);
+
+    wrapper!.unmount();
+    wrapper = undefined;
+
+    resolveInitialStatus();
+    await Promise.resolve();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(statusCalls).toBe(1);
+    expect(api.elapsedMs.value).toBe(0);
+  });
+
+  it('interrupt 传入冻结三元组时不受后续状态漂移影响，且 fetchStatus(true) 会排队覆盖旧轮询', async () => {
+    let interruptPayload: Record<string, unknown> | undefined;
+    let resolveFirstPoll!: () => void;
+    let statusCallCount = 0;
+
+    client.instance.defaults.adapter = async config => {
+      const path = new URL(config.url!, 'http://local').pathname;
+      if (path.endsWith('/js/reload/status')) {
+        statusCallCount++;
+        if (statusCallCount === 1) {
+          return okResponse(config, {
+            state: 'loading',
+            opId: 'js-reload-20',
+            trigger: 'web',
+            loopVersion: 4,
+            startedAt: Date.now() - 500,
+            finishedAt: 0,
+            elapsedMs: 500,
+            totalScripts: 2,
+            loadedScripts: 0,
+            currentIndex: 1,
+            currentScript: {
+              execId: 'js-reload-20-exec-1',
+              name: 'ScriptA',
+              author: 'Tester',
+              filename: './data/default/scripts/a.js',
+              displayFile: 'a.js',
+              startedAt: Date.now() - 500,
+              elapsedMs: 500,
+            },
+            interruptRequested: false,
+            interruptRequestedAt: 0,
+            runtimeActive: false,
+            keepStopped: false,
+            skippedScripts: [],
+            message: 'loading a.js',
+          });
+        }
+        if (statusCallCount === 2) {
+          await new Promise<void>(resolve => {
+            resolveFirstPoll = resolve;
+          });
+          return okResponse(config, {
+            state: 'loading',
+            opId: 'js-reload-20',
+            trigger: 'web',
+            loopVersion: 4,
+            startedAt: Date.now() - 1000,
+            finishedAt: 0,
+            elapsedMs: 1000,
+            totalScripts: 2,
+            loadedScripts: 1,
+            currentIndex: 2,
+            currentScript: {
+              execId: 'js-reload-20-exec-2',
+              name: 'ScriptB',
+              author: 'Tester',
+              filename: './data/default/scripts/b.js',
+              displayFile: 'b.js',
+              startedAt: Date.now() - 100,
+              elapsedMs: 100,
+            },
+            interruptRequested: false,
+            interruptRequestedAt: 0,
+            runtimeActive: false,
+            keepStopped: false,
+            skippedScripts: [],
+            message: 'loading b.js',
+          });
+        }
+        return okResponse(config, {
+          state: 'interrupted',
+          opId: 'js-reload-20',
+          trigger: 'web',
+          loopVersion: 4,
+          startedAt: Date.now() - 1500,
+          finishedAt: Date.now(),
+          elapsedMs: 1500,
+          totalScripts: 2,
+          loadedScripts: 1,
+          currentIndex: 2,
+          interruptRequested: true,
+          interruptRequestedAt: Date.now() - 100,
+          runtimeActive: false,
+          keepStopped: false,
+          skippedScripts: [],
+          message: 'interrupted',
+        });
+      }
+      if (path.endsWith('/js/reload/interrupt') && config.method === 'post') {
+        interruptPayload = JSON.parse(String(config.data));
+        return okResponse(config, {
+          accepted: true,
+          alreadyRequested: false,
+          message: 'accepted',
+          status: {
+            state: 'interrupting',
+            opId: 'js-reload-20',
+            trigger: 'web',
+            loopVersion: 4,
+            startedAt: Date.now() - 1200,
+            finishedAt: 0,
+            elapsedMs: 1200,
+            totalScripts: 2,
+            loadedScripts: 1,
+            currentIndex: 2,
+            interruptRequested: true,
+            interruptRequestedAt: Date.now(),
+            runtimeActive: false,
+            keepStopped: false,
+            skippedScripts: [],
+            message: 'interrupting',
+          },
+        });
+      }
+      return okResponse(config, {});
+    };
+
+    const { api } = mountUseJsReload();
+    await vi.waitFor(() => expect(api.status.value.currentScript?.execId).toBe('js-reload-20-exec-1'));
+
+    const frozenTarget = {
+      opId: api.status.value.opId,
+      execId: api.status.value.currentScript?.execId,
+      loopVersion: api.status.value.loopVersion,
+    };
+
+    // 发起普通轮询（在途返回 ScriptB）并同时排队一次强制刷新（返回 interrupted）
+    const slowPoll = api.fetchStatus();
+    const forcedRefresh = api.fetchStatus(true);
+    await vi.waitFor(() => expect(typeof resolveFirstPoll).toBe('function'));
+    resolveFirstPoll();
+    await slowPoll;
+    const latest = await forcedRefresh;
+    expect(latest.state).toBe('interrupted');
+    expect(api.status.value.state).toBe('interrupted');
+
+    // 使用冻结三元组调用 interrupt，应仍携带 exec-1 而非漂移后的状态
+    await api.interrupt(frozenTarget);
+    expect(interruptPayload).toEqual({
+      opId: 'js-reload-20',
+      execId: 'js-reload-20-exec-1',
+      loopVersion: 4,
+    });
+  });
 });

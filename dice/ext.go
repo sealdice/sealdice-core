@@ -317,7 +317,7 @@ func (i *ExtInfo) CallOnGroupLeave(d *Dice, ctx *MsgContext, event *events.Group
 // callWithJsCheck 保留旧行为：JS 扩展需要切回事件循环，避免并发问题。
 func (i *ExtInfo) callWithJsCheck(d *Dice, f func()) {
 	if i.IsJsExt {
-		if d.Config.JsEnable {
+		if d.IsJsEnabled() {
 			if d.ExtLoopManager == nil || d.IsJsReloading() {
 				return
 			}

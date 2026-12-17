@@ -216,6 +216,12 @@ func TestJsReloadInterruptDuringNativeBlockingCallWaitsUntilReturn(t *testing.T)
 
 	enteredNative := make(chan struct{})
 	releaseNative := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { close(releaseNative) })
+	}
+	// LIFO 顺序注册在 loop.Terminate() 之后，确保提前 t.Fatal 时先解除原生阻塞再终止循环，不卡死。
+	t.Cleanup(release)
 	var reqMod *require.RequireModule
 	loop.Run(func(vm *goja.Runtime) {
 		reqMod = reg.Enable(vm)
@@ -281,7 +287,7 @@ let x = 1;
 	}
 
 	// 释放原生阻塞后，解释器立即感知中断并退出。
-	close(releaseNative)
+	release()
 	select {
 	case out := <-outcomeCh:
 		if !out.wasInterrupted {
@@ -420,15 +426,15 @@ while (true) {}
 	}
 
 	// 修复脚本后执行“重新加载全部”。
-	if err := os.WriteFile(hangPath, []byte(`// ==UserScript==
+	if writeErr := os.WriteFile(hangPath, []byte(`// ==UserScript==
 // @name HangOnce
 // @author Alice
 // @version 1.0.0
 // ==/UserScript==
 let ext = seal.ext.new('fixed-ext', 'Alice', '1.0.0');
 seal.ext.register(ext);
-`), 0o644); err != nil {
-		t.Fatalf("rewrite hang.js: %v", err)
+`), 0o644); writeErr != nil {
+		t.Fatalf("rewrite hang.js: %v", writeErr)
 	}
 
 	allRes, allSnap, err := d.JsRecoverReload(JsReloadRecoverModeReloadAll, nil)
@@ -596,5 +602,167 @@ func TestDisabledJsScriptsConcurrentWithDiscovery(t *testing.T) {
 			_ = d.JsFindScriptByFilename(scriptPath)
 		}
 	}()
+	// 同步并发执行 d.Save(false)，验证 DisabledJsScripts 与 JsEnable 快照不会触发 map 并发读写崩溃。
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			d.MarkModified()
+			d.Save(false)
+		}
+	}()
 	wg.Wait()
+}
+
+func TestJsReloadInterruptUnsticksEventLoopBetweenScripts(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := newJSReloadTestDice(t)
+
+	// 01 脚本立即返回，但通过 setTimeout(..., 0) 在下一脚本进入 RunOnLoop 前将事件循环卡死。
+	writeTestJSScript(t, d, "01_timer_hang.js", `// ==UserScript==
+// @name TimerHang
+// @author Alice
+// @version 1.0.0
+// ==/UserScript==
+setTimeout(function() { while (true) {} }, 0);
+`)
+	writeTestJSScript(t, d, "02_after_timer.js", `// ==UserScript==
+// @name AfterTimer
+// @author Bob
+// @version 1.0.0
+// ==/UserScript==
+let ext = seal.ext.new('after-timer-ext', 'Bob', '1.0.0');
+seal.ext.register(ext);
+`)
+
+	doneCh := make(chan JsReloadResult, 1)
+	go func() {
+		res, _ := d.JsReloadWithOptions(JsReloadOptions{Trigger: "web", NonBlocking: true})
+		doneCh <- res
+	}()
+
+	// 等待进入 Loading 且循环已开始（可能处于 activeExec==nil 的脚本间隙）。
+	snap := waitForReloadStatus(t, d, "loading with hung timer", func(s JsReloadSnapshot) bool {
+		return s.State == JsReloadStateLoading && s.OpID != "" && s.LoopVersion > 0 && s.CurrentScript == nil
+	})
+
+	if _, _, err := d.JsInterruptReload(JsInterruptRequest{
+		OpID:        snap.OpID,
+		LoopVersion: snap.LoopVersion,
+	}); err != nil {
+		t.Fatalf("expected gap interrupt to succeed, got err=%v", err)
+	}
+
+	select {
+	case res := <-doneCh:
+		if !res.Interrupted || res.State != JsReloadStateInterrupted {
+			t.Fatalf("expected reload interrupted after gap timer hang, got %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("reload remained wedged after gap interrupt")
+	}
+}
+
+func TestJsLoopManagerSetLoopInterruptsHungOldLoopWithoutHoldingLock(t *testing.T) {
+	mgr := NewJsLoopManager()
+	loop := eventloop.NewEventLoop(eventloop.EnableConsole(false))
+	var interruptFn func(any)
+	loop.Run(func(vm *goja.Runtime) {
+		interruptFn = func(v any) { vm.Interrupt(v) }
+	})
+	ver := mgr.SetLoopWithInterrupt(loop, interruptFn)
+	if ver != 1 {
+		t.Fatalf("expected version=1, got %d", ver)
+	}
+	go loop.StartInForeground()
+
+	entered := make(chan struct{})
+	loop.RunOnLoop(func(vm *goja.Runtime) {
+		close(entered)
+		_, _ = vm.RunString("while (true) {}")
+	})
+	<-entered
+
+	done := make(chan int64, 1)
+	go func() {
+		done <- mgr.SetLoop(nil)
+	}()
+
+	select {
+	case nextVer := <-done:
+		if nextVer != 2 {
+			t.Fatalf("expected version=2, got %d", nextVer)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SetLoop(nil) deadlocked terminating hung old EventLoop")
+	}
+}
+
+func TestJsRecoverKeepStoppedRejectsNonInterruptedAndBlankSkipTargets(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := newJSReloadTestDice(t)
+
+	writeTestJSScript(t, d, "ok.js", `// ==UserScript==
+// @name OkRecover
+// @author Alice
+// @version 1.0.0
+// ==/UserScript==
+let ext = seal.ext.new('ok-recover-ext', 'Alice', '1.0.0');
+seal.ext.register(ext);
+`)
+	if _, err := d.JsReloadWithOptions(JsReloadOptions{Trigger: "web", NonBlocking: true}); err != nil {
+		t.Fatalf("initial reload failed: %v", err)
+	}
+
+	// 当前状态为 Completed，keep_stopped 必须返回 ErrJsReloadNotInterrupted 而非伪成功。
+	if _, _, err := d.JsRecoverReload(JsReloadRecoverModeKeepStopped, nil); !errors.Is(err, ErrJsReloadNotInterrupted) {
+		t.Fatalf("expected ErrJsReloadNotInterrupted when completed, got %v", err)
+	}
+
+	// 全空白 skipScripts 不应绕过缺目标校验。
+	if _, _, err := d.JsRecoverReload(JsReloadRecoverModeSkipScript, []string{"   ", "\t"}); !errors.Is(err, ErrJsReloadMissingSkipTarget) {
+		t.Fatalf("expected ErrJsReloadMissingSkipTarget for blank skipScripts, got %v", err)
+	}
+
+	// 验证跨平台反斜杠路径规范化。
+	if got := normalizeJsScriptTarget("./data\\default\\scripts\\hang.js"); got != "data/default/scripts/hang.js" {
+		t.Fatalf("unexpected normalized path: %q", got)
+	}
+}
+
+func TestJsScriptTaskDispatchesOnLoopAndSkipsDuringReload(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := newJSReloadTestDice(t)
+	d.JsInit()
+
+	ran := make(chan struct{}, 1)
+	task := JsScriptTask{
+		dice:        d,
+		key:         "k1",
+		lock:        &sync.Mutex{},
+		logger:      d.Logger,
+		loopMgr:     d.ExtLoopManager,
+		loopVersion: d.ExtLoopManager.CurrentVersion(),
+		task: func(_ JsScriptTaskCtx) {
+			ran <- struct{}{}
+		},
+	}
+
+	// 重载期间定时任务必须跳过，不得并发进入 VM。
+	d.jsReloading.Store(true)
+	task.run()
+	select {
+	case <-ran:
+		t.Fatal("expected JsScriptTask.run skipped while JsReloading is true")
+	default:
+	}
+
+	// 非重载态应成功派发至 EventLoop 执行。
+	d.jsReloading.Store(false)
+	task.run()
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected JsScriptTask.run to execute on EventLoop when idle")
+	}
 }

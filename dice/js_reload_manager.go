@@ -3,6 +3,7 @@ package dice
 import (
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -116,6 +117,7 @@ type JsReloadManager struct {
 	loadedScripts        int
 	currentIndex         int
 	activeExec           *activeJsScriptExec
+	loopInterruptFn      func(any)
 	interruptedScript    *JsReloadScriptSnapshot
 	interruptRequested   bool
 	interruptRequestedAt time.Time
@@ -147,6 +149,7 @@ var (
 	ErrJsReloadInvalidRecoverMode  = errors.New("不支持的恢复模式")
 	ErrJsReloadMissingSkipTarget   = errors.New("未指定要跳过的脚本")
 	ErrJsReloadInvalidInterruptReq = errors.New("缺少必要的重载操作标识")
+	ErrJsReloadNotInterrupted      = errors.New("当前不处于已中断状态，无法保持停止")
 )
 
 func NewJsReloadManager() *JsReloadManager {
@@ -174,6 +177,7 @@ func (m *JsReloadManager) BeginOperation(trigger string) string {
 	m.loadedScripts = 0
 	m.currentIndex = 0
 	m.activeExec = nil
+	m.loopInterruptFn = nil
 	m.interruptedScript = nil
 	m.interruptRequested = false
 	m.interruptRequestedAt = time.Time{}
@@ -192,6 +196,17 @@ func (m *JsReloadManager) SetLoopVersion(opID string, loopVersion int64) {
 		return
 	}
 	m.loopVersion = loopVersion
+}
+
+func (m *JsReloadManager) SetLoopInterrupt(opID string, loopVersion int64, interruptFn func(any)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.opID != opID {
+		return
+	}
+	m.loopVersion = loopVersion
+	m.loopInterruptFn = interruptFn
 }
 
 func (m *JsReloadManager) SetPlan(opID string, totalScripts int, skipped []JsSkippedScriptInfo) bool {
@@ -362,6 +377,12 @@ func (m *JsReloadManager) RequestInterrupt(req JsInterruptRequest) (JsReloadSnap
 		m.interruptRequestedAt = time.Now()
 		m.state = JsReloadStateInterrupting
 		m.message = "已请求中断，正在等待当前操作返回"
+		if m.loopInterruptFn != nil {
+			m.loopInterruptFn(&jsReloadInterruptToken{
+				opID:        m.opID,
+				loopVersion: m.loopVersion,
+			})
+		}
 		return m.snapshotLocked(), false, nil
 
 	case JsReloadStateInterrupting:
@@ -393,6 +414,7 @@ func (m *JsReloadManager) MarkCompleted(opID string) JsReloadSnapshot {
 		m.state = JsReloadStateCompleted
 		m.finishedAt = time.Now()
 		m.activeExec = nil
+		m.loopInterruptFn = nil
 		m.interruptedScript = nil
 		m.interruptRequested = false
 		m.runtimeActive = true
@@ -415,6 +437,7 @@ func (m *JsReloadManager) MarkInterrupted(opID string, script *JsReloadScriptSna
 		m.state = JsReloadStateInterrupted
 		m.finishedAt = time.Now()
 		m.activeExec = nil
+		m.loopInterruptFn = nil
 		m.runtimeActive = false
 		m.keepStopped = false
 		m.errText = ""
@@ -438,6 +461,7 @@ func (m *JsReloadManager) MarkFailed(opID string, errMsg string) JsReloadSnapsho
 		m.state = JsReloadStateFailed
 		m.finishedAt = time.Now()
 		m.activeExec = nil
+		m.loopInterruptFn = nil
 		m.runtimeActive = false
 		m.keepStopped = false
 		m.errText = errMsg
@@ -446,16 +470,17 @@ func (m *JsReloadManager) MarkFailed(opID string, errMsg string) JsReloadSnapsho
 	return m.snapshotLocked()
 }
 
-func (m *JsReloadManager) MarkKeepStopped() JsReloadSnapshot {
+func (m *JsReloadManager) MarkKeepStopped() (JsReloadSnapshot, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.state == JsReloadStateInterrupted {
-		m.keepStopped = true
-		m.runtimeActive = false
-		m.message = "JS 扩展当前保持停止状态，原有配置已保留"
+	if m.state != JsReloadStateInterrupted {
+		return m.snapshotLocked(), false
 	}
-	return m.snapshotLocked()
+	m.keepStopped = true
+	m.runtimeActive = false
+	m.message = "JS 扩展当前保持停止状态，原有配置已保留"
+	return m.snapshotLocked(), true
 }
 
 func (m *JsReloadManager) MarkShutdown() JsReloadSnapshot {
@@ -464,6 +489,7 @@ func (m *JsReloadManager) MarkShutdown() JsReloadSnapshot {
 
 	m.state = JsReloadStateIdle
 	m.activeExec = nil
+	m.loopInterruptFn = nil
 	m.interruptedScript = nil
 	m.interruptRequested = false
 	m.runtimeActive = false
@@ -531,7 +557,7 @@ func normalizeJsScriptTarget(p string) string {
 	if trimmed == "" {
 		return ""
 	}
-	return filepath.ToSlash(filepath.Clean(trimmed))
+	return path.Clean(strings.ReplaceAll(trimmed, "\\", "/"))
 }
 
 func jsScriptDepKey(author, name string) string {
@@ -543,6 +569,7 @@ func jsScriptDepKey(author, name string) string {
 func computeSkippedJsScripts(
 	sorted []*JsScriptInfo,
 	requestedSkip []string,
+	isEnabled func(*JsScriptInfo) bool,
 ) (map[*JsScriptInfo]JsSkippedScriptInfo, []JsSkippedScriptInfo) {
 	skipMap := make(map[*JsScriptInfo]JsSkippedScriptInfo)
 	if len(requestedSkip) == 0 || len(sorted) == 0 {
@@ -595,7 +622,14 @@ func computeSkippedJsScripts(
 	for changed {
 		changed = false
 		for _, script := range sorted {
-			if script == nil || !script.Enable {
+			if script == nil {
+				continue
+			}
+			if isEnabled != nil {
+				if !isEnabled(script) {
+					continue
+				}
+			} else if !script.Enable {
 				continue
 			}
 			if _, already := skipMap[script]; already {

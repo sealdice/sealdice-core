@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -2698,11 +2699,15 @@ func (d *Dice) ApplyExtDefaultSettings() {
 }
 
 func (d *Dice) Save(isAuto bool) {
-	d.ImSession.RefreshEndPointsSnapshot()
 	saveStartTime := time.Now()
 
 	configStartTime := time.Now()
-	if d.LastUpdatedTime != 0 {
+	d.saveMu.Lock()
+	d.ImSession.RefreshEndPointsSnapshot()
+	if updatedAt := atomic.LoadInt64(&d.LastUpdatedTime); updatedAt != 0 {
+		cfgSnapshot := d.Config
+		cfgSnapshot.JsEnable = d.IsJsEnabled()
+		cfgSnapshot.DisabledJsScripts = d.disabledJsScriptsSnapshot()
 		totalConf := &struct {
 			// copy from Dice
 			ImSession     *IMSession  `jsbind:"imSession"     json:"-"             yaml:"imSession"`
@@ -2718,7 +2723,7 @@ func (d *Dice) Save(isAuto bool) {
 			d.CommandPrefix,
 			d.DiceMasters,
 
-			d.Config,
+			cfgSnapshot,
 		}
 		a, err1 := yaml.Marshal(totalConf)
 		advancedData, err2 := yaml.Marshal(d.AdvancedConfig)
@@ -2734,7 +2739,7 @@ func (d *Dice) Save(isAuto bool) {
 				} else {
 					d.Logger.Info("保存数据")
 				}
-				d.LastUpdatedTime = 0
+				atomic.CompareAndSwapInt64(&d.LastUpdatedTime, updatedAt, 0)
 			} else if err1 != nil && err2 != nil {
 				d.Logger.Error("保存 serve.yaml 和 advanced.yaml 出错", err2)
 			} else if err1 != nil {
@@ -2744,6 +2749,7 @@ func (d *Dice) Save(isAuto bool) {
 			}
 		}
 	}
+	d.saveMu.Unlock()
 	configDuration := time.Since(configStartTime)
 
 	groupStartTime := time.Now()

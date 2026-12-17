@@ -43,6 +43,12 @@ export type JsReloadStatusView = {
 
 export type JsReloadRecoverMode = 'reload_all' | 'skip_script' | 'keep_stopped';
 
+export interface JsInterruptTarget {
+  opId: string;
+  execId?: string;
+  loopVersion?: number;
+}
+
 const POLL_INTERVAL_MS = 400;
 const TICK_INTERVAL_MS = 250;
 
@@ -116,6 +122,7 @@ export function useJsReload(options: {
 }) {
   const status = ref<JsReloadStatusView>(createIdleStatus());
   const elapsedMs = ref(0);
+  const reloadingAction = ref(false);
   const interruptingAction = ref(false);
   const recoveringAction = ref(false);
 
@@ -124,11 +131,20 @@ export function useJsReload(options: {
 
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let tickTimer: ReturnType<typeof setInterval> | null = null;
-  let pollInFlight = false;
-  let requestInFlight = false;
+  let activeFetchPromise: Promise<JsReloadStatusView> | null = null;
+  let activeFetchSeq = 0;
+  let queuedForcePromise: Promise<JsReloadStatusView> | null = null;
+  let fetchSeq = 0;
+  let latestAppliedSeq = 0;
+  let activeRequestCount = 0;
+  let disposed = false;
   let anchorElapsedMs = 0;
   let anchorLocalTime = Date.now();
   let wasBusy = false;
+
+  function canRun(): boolean {
+    return !disposed && options.enabled.value;
+  }
 
   function syncElapsedAnchor(next: JsReloadStatusView) {
     anchorElapsedMs = next.elapsedMs;
@@ -137,9 +153,9 @@ export function useJsReload(options: {
   }
 
   function ensureTicker() {
-    if (tickTimer !== null) return;
+    if (!canRun() || tickTimer !== null) return;
     tickTimer = setInterval(() => {
-      if (!isBusy.value) {
+      if (!canRun() || !isBusy.value) {
         stopTicker();
         return;
       }
@@ -155,7 +171,7 @@ export function useJsReload(options: {
   }
 
   function startPolling() {
-    if (pollTimer !== null) return;
+    if (!canRun() || pollTimer !== null) return;
     pollTimer = setInterval(() => {
       void fetchStatus();
     }, POLL_INTERVAL_MS);
@@ -169,6 +185,7 @@ export function useJsReload(options: {
   }
 
   function applyStatus(next: JsReloadStatusView) {
+    if (!canRun()) return;
     const prevBusy = wasBusy;
     const nextBusy = isReloadBusyState(next.state);
     status.value = next;
@@ -180,7 +197,7 @@ export function useJsReload(options: {
       startPolling();
     } else {
       stopTicker();
-      if (!requestInFlight) {
+      if (activeRequestCount === 0) {
         stopPolling();
       }
       if (prevBusy && options.onSettled) {
@@ -189,53 +206,99 @@ export function useJsReload(options: {
     }
   }
 
-  async function fetchStatus(): Promise<JsReloadStatusView> {
-    if (!options.enabled.value || pollInFlight) return status.value;
-    pollInFlight = true;
-    try {
-      const { data } = await getSdApiV2JsReloadStatus({ throwOnError: true });
-      const normalized = normalizeJsReloadStatus(data.item);
-      applyStatus(normalized);
-      return normalized;
-    } catch {
-      return status.value;
-    } finally {
-      pollInFlight = false;
+  function runStatusFetch(): Promise<JsReloadStatusView> {
+    if (!canRun()) return Promise.resolve(status.value);
+    const seq = ++fetchSeq;
+    activeFetchSeq = seq;
+    const req = (async () => {
+      try {
+        const { data } = await getSdApiV2JsReloadStatus({ throwOnError: true });
+        if (!canRun() || seq < latestAppliedSeq) {
+          return status.value;
+        }
+        latestAppliedSeq = seq;
+        const normalized = normalizeJsReloadStatus(data.item);
+        applyStatus(normalized);
+        return normalized;
+      } catch {
+        if (activeRequestCount === 0 && !isBusy.value) {
+          stopPolling();
+        }
+        return status.value;
+      } finally {
+        if (activeFetchSeq === seq) {
+          activeFetchPromise = null;
+        }
+      }
+    })();
+    activeFetchPromise = req;
+    return req;
+  }
+
+  async function fetchStatus(force = false): Promise<JsReloadStatusView> {
+    if (!canRun()) return status.value;
+    if (activeFetchPromise) {
+      if (!force) return status.value;
+      if (!queuedForcePromise) {
+        const inFlight = activeFetchPromise;
+        queuedForcePromise = inFlight
+          .catch(() => status.value)
+          .then(() => {
+            queuedForcePromise = null;
+            return runStatusFetch();
+          });
+      }
+      return queuedForcePromise;
     }
+    return runStatusFetch();
   }
 
   async function reload(): Promise<JsReloadResp> {
-    requestInFlight = true;
+    reloadingAction.value = true;
+    activeRequestCount++;
     startPolling();
     void fetchStatus();
     try {
       const { data } = await postSdApiV2JsReload({ throwOnError: true });
       return data.item;
     } finally {
-      requestInFlight = false;
-      await fetchStatus();
+      reloadingAction.value = false;
+      activeRequestCount = Math.max(0, activeRequestCount - 1);
+      await fetchStatus(true);
+      if (activeRequestCount === 0 && !isBusy.value) {
+        stopPolling();
+      }
     }
   }
 
-  async function interrupt() {
+  async function interrupt(target?: JsInterruptTarget) {
     const cur = status.value;
-    if (!cur.opId) {
+    const opId = target?.opId || cur.opId;
+    if (!opId) {
       throw new Error('当前没有可中断的重载操作');
     }
+    const execId = target ? target.execId || undefined : cur.currentScript?.execId || undefined;
+    const loopVersion = target
+      ? target.loopVersion || undefined
+      : cur.loopVersion || undefined;
+
     interruptingAction.value = true;
     try {
       const { data } = await postSdApiV2JsReloadInterrupt({
         body: {
-          opId: cur.opId,
-          execId: cur.currentScript?.execId || undefined,
-          loopVersion: cur.loopVersion || undefined,
+          opId,
+          execId,
+          loopVersion,
         },
         throwOnError: true,
       });
-      if (data.item.status) {
+      if (data.item.status && canRun()) {
+        latestAppliedSeq = ++fetchSeq;
         applyStatus(normalizeJsReloadStatus(data.item.status));
       }
-      startPolling();
+      if (canRun() && isBusy.value) {
+        startPolling();
+      }
       return data.item;
     } finally {
       interruptingAction.value = false;
@@ -246,7 +309,7 @@ export function useJsReload(options: {
     recoveringAction.value = true;
     const runsReload = mode === 'reload_all' || mode === 'skip_script';
     if (runsReload) {
-      requestInFlight = true;
+      activeRequestCount++;
       startPolling();
       void fetchStatus();
     }
@@ -262,17 +325,20 @@ export function useJsReload(options: {
     } finally {
       recoveringAction.value = false;
       if (runsReload) {
-        requestInFlight = false;
+        activeRequestCount = Math.max(0, activeRequestCount - 1);
       }
-      await fetchStatus();
+      await fetchStatus(true);
+      if (activeRequestCount === 0 && !isBusy.value) {
+        stopPolling();
+      }
     }
   }
 
   watch(
     () => options.enabled.value,
     enabled => {
-      if (enabled) {
-        void fetchStatus();
+      if (enabled && !disposed) {
+        void fetchStatus(true);
       } else {
         stopPolling();
         stopTicker();
@@ -282,6 +348,7 @@ export function useJsReload(options: {
   );
 
   onBeforeUnmount(() => {
+    disposed = true;
     stopPolling();
     stopTicker();
   });
@@ -291,6 +358,7 @@ export function useJsReload(options: {
     elapsedMs,
     isBusy,
     isInterrupted,
+    reloadingAction,
     interruptingAction,
     recoveringAction,
     fetchStatus,

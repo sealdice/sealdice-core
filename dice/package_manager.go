@@ -2401,7 +2401,7 @@ func (pm *PackageManager) reloadPackageContent(flags packageReloadContentFlags) 
 	exec := packageReloadExecution{result: result}
 
 	if flags.scripts {
-		res, reloadErr := pm.parent.JsReloadWithOptions(JsReloadOptions{Trigger: "package"})
+		res, reloadErr := pm.parent.JsReloadWithOptions(JsReloadOptions{Trigger: "package", NonBlocking: true})
 		switch {
 		case reloadErr != nil:
 			result.ReloadedItems["scripts"] = "JS 脚本重载失败: " + reloadErr.Error()

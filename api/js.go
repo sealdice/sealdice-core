@@ -25,14 +25,21 @@ func jsExec(c echo.Context) error {
 			"testMode": true,
 		})
 	}
-	if !myDice.Config.JsEnable {
+	if !myDice.IsJsEnabled() {
 		resp := c.JSON(200, map[string]interface{}{
 			"result": false,
 			"err":    "js扩展支持已关闭",
 		})
 		return resp
 	}
-	if myDice.ExtLoopManager == nil || myDice.JsPrinter == nil {
+	if myDice.IsJsReloading() {
+		return c.JSON(200, map[string]interface{}{
+			"result": false,
+			"err":    "JS 扩展正在重载中，请稍后再试",
+		})
+	}
+	printer := myDice.GetJsPrinter()
+	if myDice.ExtLoopManager == nil || printer == nil {
 		return c.JSON(200, map[string]interface{}{
 			"result": false,
 			"err":    "JS运行时未就绪",
@@ -58,20 +65,27 @@ func jsExec(c echo.Context) error {
 	waitRun := make(chan int, 1)
 
 	var ret goja.Value
-	myDice.JsPrinter.RecordStart()
-	loop.RunOnLoop(func(vm *goja.Runtime) {
+	printer.RecordStart()
+	scheduled := loop.RunOnLoop(func(vm *goja.Runtime) {
 		defer func() {
 			// 防止崩掉进程
 			if r := recover(); r != nil {
 				// fmt.Println("xx", r.(goja.Exception))
-				myDice.JsPrinter.Error(fmt.Sprintf("JS脚本报错: %v", r))
+				printer.Error(fmt.Sprintf("JS脚本报错: %v", r))
 			}
 			waitRun <- 1
 		}()
 		ret, err = vm.RunString(source)
 	})
+	if !scheduled {
+		_ = printer.RecordEnd()
+		return c.JSON(200, map[string]interface{}{
+			"result": false,
+			"err":    "JS运行时未就绪",
+		})
+	}
 	<-waitRun
-	outputs := myDice.JsPrinter.RecordEnd()
+	outputs := printer.RecordEnd()
 
 	var retFinal interface{}
 	if ret != nil {
@@ -97,14 +111,15 @@ func jsGetRecord(c echo.Context) error {
 	if !doAuth(c) {
 		return c.JSON(http.StatusForbidden, nil)
 	}
-	if !myDice.Config.JsEnable || myDice.JsPrinter == nil {
+	printer := myDice.GetJsPrinter()
+	if !myDice.IsJsEnabled() || printer == nil {
 		resp := c.JSON(200, map[string]interface{}{
 			"outputs": []string{},
 		})
 		return resp
 	}
 
-	outputs := myDice.JsPrinter.RecordEnd()
+	outputs := printer.RecordEnd()
 	resp := c.JSON(200, map[string]interface{}{
 		"outputs": outputs,
 	})
@@ -120,7 +135,7 @@ func jsDelete(c echo.Context) error {
 			"testMode": true,
 		})
 	}
-	if !myDice.Config.JsEnable {
+	if !myDice.IsJsEnabled() {
 		resp := c.JSON(200, map[string]interface{}{
 			"result": false,
 			"err":    "js扩展支持已关闭",
@@ -135,7 +150,12 @@ func jsDelete(c echo.Context) error {
 
 	if err == nil && v.Filename != "" {
 		if js := myDice.JsFindScriptByFilename(v.Filename); js != nil {
-			dice.JsDelete(myDice, js)
+			if delErr := dice.JsDeleteWithCheck(myDice, js); delErr != nil {
+				if errors.Is(delErr, dice.ErrJsReloadInProgress) {
+					return c.NoContent(http.StatusBadRequest)
+				}
+				return c.NoContent(http.StatusInternalServerError)
+			}
 		}
 	}
 
@@ -222,7 +242,7 @@ func jsList(c echo.Context) error {
 	if !doAuth(c) {
 		return c.JSON(http.StatusForbidden, nil)
 	}
-	if !myDice.Config.JsEnable {
+	if !myDice.IsJsEnabled() {
 		resp := c.JSON(200, []*dice.JsScriptInfo{})
 		return resp
 	}
@@ -255,8 +275,13 @@ func jsShutdown(c echo.Context) error {
 		})
 	}
 
-	if myDice.Config.JsEnable {
-		myDice.JsShutdown()
+	if myDice.IsJsEnabled() {
+		if err := myDice.JsShutdownWithCheck(); err != nil {
+			if errors.Is(err, dice.ErrJsReloadInProgress) {
+				return c.NoContent(http.StatusBadRequest)
+			}
+			return c.NoContent(http.StatusInternalServerError)
+		}
 	}
 
 	return c.JSON(http.StatusOK, map[string]interface{}{
@@ -267,7 +292,7 @@ func jsShutdown(c echo.Context) error {
 func jsStatus(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"result": true,
-		"status": myDice.Config.JsEnable,
+		"status": myDice.IsJsEnabled(),
 	})
 }
 
@@ -359,7 +384,7 @@ func jsUpdate(c echo.Context) error {
 	if dm.JustForTest {
 		return Error(&c, "展示模式不支持该操作", Response{"testMode": true})
 	}
-	if !myDice.Config.JsEnable {
+	if !myDice.IsJsEnabled() {
 		return Error(&c, "js扩展支持已关闭", Response{})
 	}
 

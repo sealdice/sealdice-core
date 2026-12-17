@@ -129,7 +129,7 @@ func (s *Service) RegisterProtectedRoutes(grp *huma.Group) {
 
 func (s *Service) GetStatus(_ context.Context, _ *cmn.Empty) (*StatusItemResponse, error) {
 	return response.NewItemResponse(JsStatusResp{
-		Status: s.dice.Config.JsEnable,
+		Status: s.dice.IsJsEnabled(),
 	}), nil
 }
 
@@ -139,7 +139,7 @@ func (s *Service) GetReloadStatus(_ context.Context, _ *cmn.Empty) (*ReloadStatu
 
 func (s *Service) GetList(_ context.Context, req *ListQuery) (*ListItemResponse, error) {
 	reloadStatus := s.dice.GetJsReloadStatus()
-	if !s.dice.Config.JsEnable && reloadStatus.State != dice.JsReloadStateInterrupted {
+	if !s.dice.IsJsEnabled() && reloadStatus.State != dice.JsReloadStateInterrupted {
 		return response.NewItemResponse(JsListResp{Success: true, Data: []JsInfo{}, Total: 0}), nil
 	}
 
@@ -170,10 +170,11 @@ func (s *Service) GetList(_ context.Context, req *ListQuery) (*ListItemResponse,
 }
 
 func (s *Service) GetRecord(_ context.Context, _ *cmn.Empty) (*ExecuteItemResponse, error) {
-	if s.dice.JsPrinter == nil {
+	printer := s.dice.GetJsPrinter()
+	if !s.dice.IsJsEnabled() || printer == nil {
 		return response.NewItemResponse(JsExecuteResp{Outputs: []string{}}), nil
 	}
-	outputs := s.dice.JsPrinter.RecordEnd()
+	outputs := printer.RecordEnd()
 	return response.NewItemResponse(JsExecuteResp{Outputs: outputs}), nil
 }
 
@@ -344,6 +345,9 @@ func (s *Service) RecoverReload(_ context.Context, req *ReloadRecoverReq) (*Relo
 	mode := dice.JsReloadRecoverMode(strings.TrimSpace(req.Body.Mode))
 	res, _, err := s.dice.JsRecoverReload(mode, req.Body.SkipScripts)
 	if err != nil {
+		if errors.Is(err, dice.ErrJsReloadNotInterrupted) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
 		if errors.Is(err, dice.ErrJsReloadInProgress) ||
 			errors.Is(err, dice.ErrJsReloadInvalidRecoverMode) ||
 			errors.Is(err, dice.ErrJsReloadMissingSkipTarget) {
@@ -401,14 +405,19 @@ func (s *Service) Delete(_ context.Context, req *FilenameReq) (*SimpleItemRespon
 		return nil, huma.Error400BadRequest("正在重载中，请先等待完成或中断重载")
 	}
 	reloadStatus := s.dice.GetJsReloadStatus()
-	if !s.dice.Config.JsEnable && reloadStatus.State != dice.JsReloadStateInterrupted {
+	if !s.dice.IsJsEnabled() && reloadStatus.State != dice.JsReloadStateInterrupted {
 		return nil, huma.Error400BadRequest("js扩展支持已关闭")
 	}
 	if req.Body.Filename == "" {
 		return nil, huma.Error400BadRequest("filename不能为空")
 	}
 	if si := s.dice.JsFindScriptByFilename(req.Body.Filename); si != nil {
-		dice.JsDelete(s.dice, si)
+		if err := dice.JsDeleteWithCheck(s.dice, si); err != nil {
+			if errors.Is(err, dice.ErrJsReloadInProgress) {
+				return nil, huma.Error400BadRequest("正在重载中，请先等待完成或中断重载")
+			}
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 	}
 	return response.NewItemResponse(JsSimpleResult{Success: true}), nil
 }
@@ -417,7 +426,7 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 	if s.dm.JustForTest {
 		return response.NewItemResponse(JsExecuteResp{Outputs: []string{}}), nil
 	}
-	if !s.dice.Config.JsEnable {
+	if !s.dice.IsJsEnabled() {
 		return nil, huma.Error400BadRequest("js扩展支持已关闭")
 	}
 	if s.dice.IsJsReloading() {
@@ -427,7 +436,8 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 		return nil, huma.Error400BadRequest("value不能为空")
 	}
 
-	if s.dice.ExtLoopManager == nil {
+	printer := s.dice.GetJsPrinter()
+	if s.dice.ExtLoopManager == nil || printer == nil {
 		return nil, huma.Error503ServiceUnavailable("JS 运行时已停止，请先重载 JS")
 	}
 	loop := s.dice.ExtLoopManager.GetWebLoop()
@@ -435,7 +445,7 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 		return nil, huma.Error503ServiceUnavailable("JS 运行时已停止，请先重载 JS")
 	}
 
-	s.dice.JsPrinter.RecordStart()
+	printer.RecordStart()
 
 	var lastRet goja.Value
 	waitRun := make(chan struct{})
@@ -443,7 +453,7 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 		defer close(waitRun)
 		defer func() {
 			if r := recover(); r != nil {
-				s.dice.JsPrinter.Error(fmt.Sprintf("JS脚本报错: %v", r))
+				printer.Error(fmt.Sprintf("JS脚本报错: %v", r))
 			}
 		}()
 
@@ -453,12 +463,12 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 		lastRet = ret
 	})
 	if !scheduled {
-		_ = s.dice.JsPrinter.RecordEnd()
+		_ = printer.RecordEnd()
 		return nil, huma.Error503ServiceUnavailable("JS 运行时已停止，请先重载 JS")
 	}
 	<-waitRun
 
-	outputs := s.dice.JsPrinter.RecordEnd()
+	outputs := printer.RecordEnd()
 	resp := JsExecuteResp{
 		Ret:     lastRet,
 		Outputs: outputs,
@@ -495,7 +505,7 @@ func (s *Service) Update(_ context.Context, req *UpdateReq) (*UpdateItemResponse
 	if s.dm.JustForTest {
 		return response.NewItemResponse(JsUpdateResp{Success: false}), nil
 	}
-	if !s.dice.Config.JsEnable {
+	if !s.dice.IsJsEnabled() {
 		return nil, huma.Error400BadRequest("js扩展支持已关闭")
 	}
 	if req.Body.Filename == "" {
@@ -546,7 +556,7 @@ func (s *Service) SetConfigs(_ context.Context, req *SetConfigsReq) (*SimpleItem
 	if s.dm.JustForTest {
 		return response.NewItemResponse(JsSimpleResult{Success: false, TestMode: true}), nil
 	}
-	if !s.dice.Config.JsEnable {
+	if !s.dice.IsJsEnabled() {
 		return nil, huma.Error400BadRequest("js扩展支持已关闭")
 	}
 	if req.Body.Name == "" {
@@ -567,7 +577,7 @@ func (s *Service) ResetConfig(_ context.Context, req *ResetConfigReq) (*SimpleIt
 	if s.dm.JustForTest {
 		return response.NewItemResponse(JsSimpleResult{Success: false, TestMode: true}), nil
 	}
-	if !s.dice.Config.JsEnable {
+	if !s.dice.IsJsEnabled() {
 		return nil, huma.Error400BadRequest("js扩展支持已关闭")
 	}
 	if req.Body.Name == "" {
@@ -679,7 +689,7 @@ func (s *Service) pluginHasConfig(name string) bool {
 }
 
 func (s *Service) canInspectDeadConfigs() bool {
-	if s.dice == nil || !s.dice.Config.JsEnable || s.dice.JsReloading || s.dice.IsJsReloading() || s.dice.JsExtRegistry == nil {
+	if s.dice == nil || !s.dice.IsJsEnabled() || s.dice.JsReloading || s.dice.IsJsReloading() || s.dice.JsExtRegistry == nil {
 		return false
 	}
 	reloadStatus := s.dice.GetJsReloadStatus()

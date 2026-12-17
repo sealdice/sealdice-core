@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
 
@@ -84,5 +85,41 @@ func TestLegacyJsEndpointsSafeWhenRuntimeStopped(t *testing.T) {
 	}
 	if len(recordResp.Outputs) != 0 {
 		t.Fatalf("expected empty outputs when JsPrinter is nil, got %+v", recordResp.Outputs)
+	}
+
+	// 事件循环已终止时（RunOnLoop 返回 false），旧版 jsExec 必须立即返回错误而非永久挂死在 <-waitRun。
+	terminatedLoop := eventloop.NewEventLoop(eventloop.EnableConsole(false))
+	terminatedLoop.Terminate()
+	testDice.ExtLoopManager.SetLoop(terminatedLoop)
+	testDice.JsPrinter = &dice.PrinterFunc{}
+	termReq := httptest.NewRequest(http.MethodPost, "/sd-api/js/execute", strings.NewReader(`{"value":"1+1"}`))
+	termReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	termReq.Header.Set("Token", token)
+	termRec := httptest.NewRecorder()
+	if err := jsExec(e.NewContext(termReq, termRec)); err != nil {
+		t.Fatalf("jsExec() on terminated loop error = %v", err)
+	}
+	var termResp struct {
+		Result bool   `json:"result"`
+		Err    string `json:"err"`
+	}
+	if err := json.Unmarshal(termRec.Body.Bytes(), &termResp); err != nil {
+		t.Fatalf("unmarshal jsExec terminated response: %v", err)
+	}
+	if termResp.Result || termResp.Err == "" {
+		t.Fatalf("expected controlled error on terminated loop, got %+v", termResp)
+	}
+
+	// 重载持锁期间，旧版 jsShutdown 应立即返回 400 而非阻塞在 JsReloadLock。
+	testDice.JsReloadLock.Lock()
+	defer testDice.JsReloadLock.Unlock()
+	shutReq := httptest.NewRequest(http.MethodPost, "/sd-api/js/shutdown", nil)
+	shutReq.Header.Set("Token", token)
+	shutRec := httptest.NewRecorder()
+	if err := jsShutdown(e.NewContext(shutReq, shutRec)); err != nil {
+		t.Fatalf("jsShutdown() error = %v", err)
+	}
+	if shutRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when JsReloadLock held, got %d", shutRec.Code)
 	}
 }

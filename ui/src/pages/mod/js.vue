@@ -15,8 +15,8 @@
         <n-button
           v-show="jsEnable"
           type="primary"
-          :loading="reloadBusy"
-          :disabled="isTestMode || reloadBusy"
+          :loading="reloadBusy || reloadingAction"
+          :disabled="isTestMode || reloadBusy || reloadingAction || recoveringAction || disablingAction"
           @click="handleReload"
         >
           <template #icon>
@@ -44,7 +44,7 @@
       @keep-stopped="handleKeepStopped"
     />
 
-    <template v-if="jsEnable">
+    <template v-if="jsEnable || reloadInterrupted">
       <n-tabs v-model:value="tab" justify-content="space-evenly" class="js-tabs">
         <n-tab-pane tab="控制台" name="console">
           <section class="js-console-grid">
@@ -177,7 +177,7 @@ import JsListView from '@/components/js/JsListView.vue';
 import JsConfigView from '@/components/js/JsConfigView.vue';
 import JsDataView from '@/components/js/JsDataView.vue';
 import JsReloadStatusCard from '@/components/js/JsReloadStatusCard.vue';
-import { useJsReload } from '@/features/js/useJsReload';
+import { isReloadBusyState, useJsReload, type JsInterruptTarget } from '@/features/js/useJsReload';
 import { useThemeStore } from '@/features/theme/store';
 import { notifyError } from '@/features/feedback/notifyError';
 import { storeToRefs } from 'pinia';
@@ -226,6 +226,7 @@ const jsSwitchBusy = ref(false);
 const disablingAction = ref(false);
 const disabledSkippedNames = ref<string[]>([]);
 const suppressInterruptToast = ref(false);
+const autoRecoveringOpId = ref<string | null>(null);
 const pendingDisableReload = ref<{ opId: string; scriptName: string } | null>(null);
 const needReload = ref(false);
 const unsavedChanges = useUnsavedChangesStore();
@@ -263,6 +264,7 @@ const {
   elapsedMs: reloadElapsedMs,
   isBusy: reloadBusy,
   isInterrupted: reloadInterrupted,
+  reloadingAction,
   interruptingAction,
   recoveringAction,
   reload: runJsReload,
@@ -293,12 +295,15 @@ watch(
     const pending = pendingDisableReload.value;
     if (!pending) return;
     if (pending.opId && opId && opId !== pending.opId) {
+      pendingDisableReload.value = null;
+      disablingAction.value = false;
       return;
     }
     if (state === 'interrupted') {
       void triggerPendingDisableReload();
     } else if (state === 'completed' || state === 'failed' || state === 'idle') {
       pendingDisableReload.value = null;
+      disablingAction.value = false;
     }
   }
 );
@@ -389,8 +394,15 @@ async function handleReload(): Promise<boolean> {
       return false;
     }
     if (item.interrupted) {
-      if (!pendingDisableReload.value && !suppressInterruptToast.value) {
+      const handledByAutoRecover =
+        Boolean(item.opId && autoRecoveringOpId.value === item.opId) ||
+        Boolean(pendingDisableReload.value) ||
+        suppressInterruptToast.value;
+      if (!handledByAutoRecover) {
         message.warning(item.message || '本次重载已中断，JS 扩展暂时停止');
+      }
+      if (item.opId && autoRecoveringOpId.value === item.opId) {
+        autoRecoveringOpId.value = null;
       }
       await refreshJsQueries();
       return false;
@@ -476,15 +488,36 @@ function handleRequestInterrupt() {
     message.warning('展示模式不支持该操作');
     return;
   }
-  const initialScriptName = reloadStatus.value.currentScript?.name || '';
+  // 在弹窗打开瞬间冻结目标脚本与三元组，防止弹窗期间轮询切换脚本导致绕过后端 409 校验并误禁下一脚本。
+  const snap = reloadStatus.value;
+  const frozenTarget: JsInterruptTarget = {
+    opId: snap.opId,
+    execId: snap.currentScript?.execId || undefined,
+    loopVersion: snap.loopVersion || undefined,
+  };
+  const targetScriptName = snap.currentScript?.name || '';
+  const targetDisplayFile =
+    snap.currentScript?.displayFile || snap.currentScript?.filename || targetScriptName;
   const dialogBusy = ref(false);
+  let stopBusyWatch: (() => void) | null = null;
 
   const d = dialog.warning({
     title: '确认中断本次重载',
+    onAfterLeave: () => {
+      stopBusyWatch?.();
+      stopBusyWatch = null;
+    },
     content: () => (
       <NFlex vertical size={8}>
         <p style={{ margin: 0, lineHeight: 1.6 }}>
-          中断将停止当前脚本，并结束本轮 JS 扩展加载。若选择“仅中断”，已加载的 JS
+          中断将停止当前脚本
+          {targetDisplayFile ? (
+            <>
+              {' '}
+              <NText strong>{targetDisplayFile}</NText>{' '}
+            </>
+          ) : null}
+          ，并结束本轮 JS 扩展加载。若选择“仅中断”，已加载的 JS
           扩展将暂时停止运行，原有配置不会被删除。
         </p>
         <p style={{ margin: 0, lineHeight: 1.6 }}>
@@ -495,110 +528,155 @@ function handleRequestInterrupt() {
         </p>
       </NFlex>
     ),
-    action: () => {
-      const targetScriptName = reloadStatus.value.currentScript?.name || initialScriptName;
-      return (
-        <NFlex justify="end" size="small" wrap>
-          <NButton size="small" disabled={dialogBusy.value} onClick={() => d.destroy()}>
-            继续等待
-          </NButton>
-          <NButton
-            size="small"
-            secondary
-            type="warning"
-            loading={dialogBusy.value}
-            disabled={dialogBusy.value}
-            onClick={async () => {
-              dialogBusy.value = true;
-              try {
-                const res = await sendJsInterrupt();
-                if (res.testMode) {
-                  message.warning('展示模式不支持该操作');
-                  d.destroy();
-                  return;
-                }
-                message.info(res.message || '已请求中断，正在等待当前操作返回');
+    action: () => (
+      <NFlex justify="end" size="small" wrap>
+        <NButton
+          size="small"
+          disabled={dialogBusy.value}
+          onClick={() => {
+            stopBusyWatch?.();
+            stopBusyWatch = null;
+            d.destroy();
+          }}
+        >
+          继续等待
+        </NButton>
+        <NButton
+          size="small"
+          secondary
+          type="warning"
+          loading={dialogBusy.value}
+          disabled={dialogBusy.value}
+          onClick={async () => {
+            dialogBusy.value = true;
+            try {
+              const res = await sendJsInterrupt(frozenTarget);
+              if (res.testMode) {
+                message.warning('展示模式不支持该操作');
+                stopBusyWatch?.();
+                stopBusyWatch = null;
                 d.destroy();
-              } catch (error) {
-                if (isTestModeApiError(error)) {
-                  message.warning(getTestModeBlockMessage(error));
-                  d.destroy();
-                  return;
-                }
+                return;
+              }
+              message.info(res.message || '已请求中断，正在等待当前操作返回');
+              stopBusyWatch?.();
+              stopBusyWatch = null;
+              d.destroy();
+            } catch (error) {
+              if (isTestModeApiError(error)) {
+                message.warning(getTestModeBlockMessage(error));
+              } else {
                 notifyError(error, message, '发送中断请求失败');
-                await fetchReloadStatus();
-              } finally {
-                dialogBusy.value = false;
+                await fetchReloadStatus(true);
               }
-            }}
-          >
-            仅中断
-          </NButton>
-          <NButton
-            size="small"
-            type="warning"
-            loading={dialogBusy.value}
-            disabled={dialogBusy.value || !targetScriptName}
-            onClick={async () => {
-              if (!targetScriptName) return;
-              const interruptedOpId = reloadStatus.value.opId;
-              dialogBusy.value = true;
-              disablingAction.value = true;
-              suppressInterruptToast.value = true;
-              try {
-                const res = await sendJsInterrupt();
-                if (res.testMode) {
-                  message.warning('展示模式不支持该操作');
-                  d.destroy();
-                  return;
-                }
-                await postSdApiV2JsDisable({
-                  body: { name: targetScriptName },
-                  throwOnError: true,
-                });
-                if (!disabledSkippedNames.value.includes(targetScriptName)) {
-                  disabledSkippedNames.value = [...disabledSkippedNames.value, targetScriptName];
-                }
-                await refreshJsQueries();
+              stopBusyWatch?.();
+              stopBusyWatch = null;
+              d.destroy();
+            } finally {
+              dialogBusy.value = false;
+            }
+          }}
+        >
+          仅中断
+        </NButton>
+        <NButton
+          size="small"
+          type="warning"
+          loading={dialogBusy.value}
+          disabled={dialogBusy.value || !targetScriptName}
+          onClick={async () => {
+            if (!targetScriptName) return;
+            const interruptedOpId = frozenTarget.opId;
+            let handoffToAutoReload = false;
+            let interruptSent = false;
+            dialogBusy.value = true;
+            disablingAction.value = true;
+            suppressInterruptToast.value = true;
+            autoRecoveringOpId.value = interruptedOpId || null;
+            try {
+              const res = await sendJsInterrupt(frozenTarget);
+              if (res.testMode) {
+                message.warning('展示模式不支持该操作');
+                stopBusyWatch?.();
+                stopBusyWatch = null;
                 d.destroy();
-                if (reloadStatus.value.state === 'interrupted') {
-                  void triggerPendingDisableReload({
-                    opId: interruptedOpId,
-                    scriptName: targetScriptName,
-                  });
-                } else {
-                  pendingDisableReload.value = {
-                    opId: interruptedOpId,
-                    scriptName: targetScriptName,
-                  };
-                  message.info(
-                    `已永久禁用「${targetScriptName}」，中断完成后将自动继续加载其余脚本`
-                  );
-                }
-              } catch (error) {
-                pendingDisableReload.value = null;
-                if (isTestModeApiError(error)) {
-                  message.warning(getTestModeBlockMessage(error));
-                  d.destroy();
-                  return;
-                }
-                notifyError(error, message, '中断或禁用问题脚本失败');
-                await fetchReloadStatus();
-              } finally {
-                suppressInterruptToast.value = false;
-                if (!pendingDisableReload.value) {
-                  disablingAction.value = false;
-                }
-                dialogBusy.value = false;
+                return;
               }
-            }}
-          >
-            禁用问题脚本
-          </NButton>
-        </NFlex>
-      );
-    },
+              interruptSent = true;
+              await postSdApiV2JsDisable({
+                body: { name: targetScriptName },
+                throwOnError: true,
+              });
+              if (!disabledSkippedNames.value.includes(targetScriptName)) {
+                disabledSkippedNames.value = [...disabledSkippedNames.value, targetScriptName];
+              }
+              await fetchReloadStatus(true);
+              await refreshJsQueries();
+              stopBusyWatch?.();
+              stopBusyWatch = null;
+              d.destroy();
+              const curState = reloadStatus.value.state;
+              if (curState === 'interrupted') {
+                handoffToAutoReload = true;
+                void triggerPendingDisableReload({
+                  opId: interruptedOpId,
+                  scriptName: targetScriptName,
+                });
+              } else if (isReloadBusyState(curState)) {
+                handoffToAutoReload = true;
+                pendingDisableReload.value = {
+                  opId: interruptedOpId,
+                  scriptName: targetScriptName,
+                };
+                message.info(
+                  `已永久禁用「${targetScriptName}」，中断完成后将自动继续加载其余脚本`
+                );
+              } else {
+                autoRecoveringOpId.value = null;
+                message.info(`已永久禁用「${targetScriptName}」，本轮重载已结束`);
+              }
+            } catch (error) {
+              pendingDisableReload.value = null;
+              autoRecoveringOpId.value = null;
+              if (isTestModeApiError(error)) {
+                message.warning(getTestModeBlockMessage(error));
+                stopBusyWatch?.();
+                stopBusyWatch = null;
+                d.destroy();
+                return;
+              }
+              notifyError(error, message, '中断或禁用问题脚本失败');
+              await fetchReloadStatus(true);
+              if (interruptSent || !reloadBusy.value) {
+                stopBusyWatch?.();
+                stopBusyWatch = null;
+                d.destroy();
+              }
+            } finally {
+              suppressInterruptToast.value = false;
+              if (!handoffToAutoReload) {
+                disablingAction.value = false;
+              }
+              dialogBusy.value = false;
+            }
+          }}
+        >
+          禁用问题脚本
+        </NButton>
+      </NFlex>
+    ),
   });
+
+  stopBusyWatch = watch(
+    () => reloadBusy.value,
+    busy => {
+      if (!busy && !dialogBusy.value) {
+        stopBusyWatch?.();
+        stopBusyWatch = null;
+        d.destroy();
+      }
+    }
+  );
 }
 
 async function executeRecoverSkip(filename: string) {
@@ -696,6 +774,9 @@ async function handleDisableAndReload(scriptName: string) {
       body: { name: scriptName },
       throwOnError: true,
     });
+    if (!disabledSkippedNames.value.includes(scriptName)) {
+      disabledSkippedNames.value = [...disabledSkippedNames.value, scriptName];
+    }
   } catch (error) {
     disablingAction.value = false;
     if (isTestModeApiError(error)) {

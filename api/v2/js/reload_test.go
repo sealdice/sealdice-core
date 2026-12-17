@@ -1,11 +1,14 @@
 package js_test
 
 import (
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"go.uber.org/zap"
 
 	. "sealdice-core/api/v2/js"
@@ -219,5 +222,29 @@ func TestReloadEndpointsRespectDemoMode(t *testing.T) {
 	}
 	if !recResp.Body.Item.TestMode || recResp.Body.Item.Success {
 		t.Fatalf("expected TestMode=true Success=false, got %+v", recResp.Body.Item)
+	}
+}
+
+func TestReloadAPIGuardsKeepStoppedConflictAndNilPrinterExecute(t *testing.T) {
+	_, d, svc := newReloadAPIService(t)
+
+	// 未处于 Interrupted 状态时调用 keep_stopped 必须返回 409 Conflict。
+	_, err := svc.RecoverReload(t.Context(), &ReloadRecoverReq{
+		Body: JsReloadRecoverReqBody{Mode: "keep_stopped"},
+	})
+	var statusErr huma.StatusError
+	if !errors.As(err, &statusErr) || statusErr.GetStatus() != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for keep_stopped when idle, got err=%v", err)
+	}
+
+	// JsPrinter 为 nil 时调用 Execute 必须返回 503 而不是 nil panic。
+	d.JsInit()
+	d.JsPrinter = nil
+	_, execErr := svc.Execute(t.Context(), &ExecuteReq{
+		Body: JsExecuteReqBody{Value: "1+1"},
+	})
+	var execStatus huma.StatusError
+	if !errors.As(execErr, &execStatus) || execStatus.GetStatus() != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when JsPrinter is nil, got err=%v", execErr)
 	}
 }

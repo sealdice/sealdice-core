@@ -131,9 +131,10 @@ type ExtDefaultSettingItem struct {
 type ExtDefaultSettingItemSlice []*ExtDefaultSettingItem
 
 type JsLoopManager struct {
-	loop     *eventloop.EventLoop
-	loopLock sync.RWMutex
-	version  int64
+	loop        *eventloop.EventLoop
+	interruptFn func(any)
+	loopLock    sync.RWMutex
+	version     int64
 }
 
 func NewJsLoopManager() *JsLoopManager {
@@ -166,6 +167,13 @@ func (m *JsLoopManager) CurrentVersion() int64 {
 	return m.version
 }
 
+// CurrentLoopInterrupt 返回当前事件循环的版本号与中断回调（供启动阶段绑定重载管理器）。
+func (m *JsLoopManager) CurrentLoopInterrupt() (int64, func(any)) {
+	m.loopLock.RLock()
+	defer m.loopLock.RUnlock()
+	return m.version, m.interruptFn
+}
+
 func (m *JsLoopManager) GetWebLoop() *eventloop.EventLoop {
 	m.loopLock.RLock()
 	defer m.loopLock.RUnlock()
@@ -173,20 +181,40 @@ func (m *JsLoopManager) GetWebLoop() *eventloop.EventLoop {
 	return m.loop
 }
 
-// SetLoop 写入新的 loop 并自动递增版本号
-func (m *JsLoopManager) SetLoop(newLoop *eventloop.EventLoop) int64 {
+// SetLoopInterrupt 为指定版本的事件循环绑定底层 VM 中断函数，供循环关闭或脚本间隙卡死时解阻。
+func (m *JsLoopManager) SetLoopInterrupt(expectedVersion int64, interruptFn func(any)) {
 	m.loopLock.Lock()
 	defer m.loopLock.Unlock()
+	if m.version == expectedVersion && m.loop != nil {
+		m.interruptFn = interruptFn
+	}
+}
 
-	// 停止旧的 loop（如果存在）
-	if m.loop != nil {
-		m.loop.Terminate()
+// SetLoop 写入新的 loop 并自动递增版本号；终止旧 loop 在释放 loopLock 之后执行，
+// 并在终止前触发旧 VM 中断信号，避免旧循环卡死阻塞所有消息派发。
+func (m *JsLoopManager) SetLoop(newLoop *eventloop.EventLoop) int64 {
+	return m.SetLoopWithInterrupt(newLoop, nil)
+}
+
+// SetLoopWithInterrupt 原子替换事件循环与其中断钩子，在释放锁后再中断并终止旧循环。
+func (m *JsLoopManager) SetLoopWithInterrupt(newLoop *eventloop.EventLoop, interruptFn func(any)) int64 {
+	m.loopLock.Lock()
+	oldLoop := m.loop
+	oldInterrupt := m.interruptFn
+	m.loop = newLoop
+	m.interruptFn = interruptFn
+	m.version++
+	ver := m.version
+	m.loopLock.Unlock()
+
+	if oldLoop != nil {
+		if oldInterrupt != nil {
+			oldInterrupt(errors.New("event loop terminated"))
+		}
+		oldLoop.Terminate()
 	}
 
-	// 设置新的 loop 并递增版本号
-	m.loop = newLoop
-	m.version++
-	return m.version
+	return ver
 }
 
 // 强制coc7排序在较前位置
@@ -213,6 +241,7 @@ type Dice struct {
 	ExtRegistryVersion int64                                `json:"-" yaml:"-"`
 	RollParser         *DiceRollParser                      `yaml:"-"`
 	LastUpdatedTime    int64                                `yaml:"-"`
+	saveMu             sync.Mutex                           `json:"-" yaml:"-"`
 	TextMap            map[string]*weighted.Chooser[string] `yaml:"-"`
 	BaseConfig         BaseConfig                           `yaml:"-"`
 	// DBData          *gorm.DB               `yaml:"-"` // 数据库对象
@@ -244,6 +273,7 @@ type Dice struct {
 	Parent        *DiceManager   `yaml:"-"`
 
 	CocExtraRules    map[int]*CocRuleInfo `json:"cocExtraRules" yaml:"-"`
+	cocExtraRulesMu  sync.RWMutex         `json:"-"             yaml:"-"`
 	Cron             *cron.Cron           `json:"-"             yaml:"-"`
 	AliveNoticeEntry cron.EntryID         `json:"-"             yaml:"-"`
 	JsPrinter        *PrinterFunc         `json:"-"             yaml:"-"`
@@ -311,15 +341,48 @@ type Dice struct {
 var globalRandSource = randcore.NewGlobalOwner(logger.M())
 
 func (d *Dice) MarkModified() {
-	d.LastUpdatedTime = time.Now().Unix()
+	atomic.StoreInt64(&d.LastUpdatedTime, time.Now().Unix())
 }
 
 func (d *Dice) CocExtraRulesAdd(ruleInfo *CocRuleInfo) bool {
+	d.cocExtraRulesMu.Lock()
+	defer d.cocExtraRulesMu.Unlock()
+	if d.CocExtraRules == nil {
+		d.CocExtraRules = map[int]*CocRuleInfo{}
+	}
 	if _, ok := d.CocExtraRules[ruleInfo.Index]; ok {
 		return false
 	}
 	d.CocExtraRules[ruleInfo.Index] = ruleInfo
 	return true
+}
+
+// CocExtraRulesReset 并发安全清空自定义 COC 房规。
+func (d *Dice) CocExtraRulesReset() {
+	d.cocExtraRulesMu.Lock()
+	d.CocExtraRules = map[int]*CocRuleInfo{}
+	d.cocExtraRulesMu.Unlock()
+}
+
+// CocExtraRulesSnapshot 返回自定义 COC 房规的并发安全快照。
+func (d *Dice) CocExtraRulesSnapshot() []*CocRuleInfo {
+	d.cocExtraRulesMu.RLock()
+	defer d.cocExtraRulesMu.RUnlock()
+	rules := make([]*CocRuleInfo, 0, len(d.CocExtraRules))
+	for _, r := range d.CocExtraRules {
+		if r != nil {
+			rules = append(rules, r)
+		}
+	}
+	return rules
+}
+
+// CocExtraRulesGet 按序号并发安全查询自定义 COC 房规。
+func (d *Dice) CocExtraRulesGet(index int) (*CocRuleInfo, bool) {
+	d.cocExtraRulesMu.RLock()
+	defer d.cocExtraRulesMu.RUnlock()
+	val, ok := d.CocExtraRules[index]
+	return val, ok
 }
 
 func (d *Dice) Init(operator engine.DatabaseOperator, uiWriter *logger.UIWriter) {

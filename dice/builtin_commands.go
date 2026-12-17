@@ -1519,7 +1519,7 @@ func (d *Dice) registerCoreCommands() {
 					return CmdExecuteResult{Matched: true, Solved: true}
 				}
 
-				res, reloadErr := d.JsReloadWithOptions(JsReloadOptions{Trigger: "command"})
+				res, reloadErr := d.JsReloadWithOptions(JsReloadOptions{Trigger: "command", NonBlocking: true})
 				if reloadErr != nil || res.Interrupted {
 					ReplyToSender(ctx, msg, fmt.Sprintf("已经清除%s数据，但重新加载JS插件已中断或失败，请检查管理页", extName))
 					return CmdExecuteResult{Matched: true, Solved: true}

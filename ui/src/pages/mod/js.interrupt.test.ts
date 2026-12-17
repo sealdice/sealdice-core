@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, nextTick } from 'vue';
+import { defineComponent, h } from 'vue';
 import { createPinia, disposePinia, type Pinia } from 'pinia';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query';
@@ -60,11 +60,6 @@ function response(config: InternalAxiosRequestConfig, item: unknown) {
   return { data: { item }, config, status: 200, statusText: 'OK', headers: {} };
 }
 
-async function flushUi() {
-  await new Promise(resolve => setTimeout(resolve, 20));
-  await nextTick();
-}
-
 function mountJsPage() {
   pinia = createPinia();
   useAuthStore(pinia).setAccessToken('js-interrupt-test');
@@ -88,10 +83,9 @@ type CapturedDialogOpts = {
 };
 
 describe('JS 页面中断确认与跳过确认三按钮流程', () => {
-  it('点击「中断本次重载」弹出三按钮确认框，点「禁用问题脚本」中断禁用后自动继续加载其余脚本', async () => {
+  it('点击「中断本次重载」弹出三按钮确认框，点「继续等待」不调用接口，点「仅中断」严格携带 execId', async () => {
     const calls: Array<{ path: string; body: unknown }> = [];
-    let currentState: 'loading' | 'interrupted' | 'completed' = 'loading';
-    let currentOpId = 'js-reload-1';
+    let currentState: 'loading' | 'interrupted' = 'loading';
 
     client.instance.defaults.adapter = async config => {
       const path = new URL(config.url!, 'http://local').pathname;
@@ -99,6 +93,11 @@ describe('JS 页面中断确认与跳过确认三按钮流程', () => {
       if (path.endsWith('/js/status')) return response(config, { status: true });
       if (path.endsWith('/js/record')) return response(config, { outputs: [] });
       if (path.endsWith('/js/reload/interrupt')) {
+        expect(body).toEqual({
+          opId: 'js-reload-1',
+          execId: 'js-reload-1-exec-2',
+          loopVersion: 1,
+        });
         calls.push({ path, body });
         currentState = 'interrupted';
         return response(config, {
@@ -106,7 +105,7 @@ describe('JS 页面中断确认与跳过确认三按钮流程', () => {
           message: '已请求中断，正在等待当前操作返回',
           status: {
             state: 'interrupted',
-            opId: currentOpId,
+            opId: 'js-reload-1',
             trigger: 'web',
             loopVersion: 1,
             startedAt: 1000,
@@ -133,34 +132,17 @@ describe('JS 页面中断确认与跳过确认三按钮流程', () => {
           },
         });
       }
-      if (path.endsWith('/js/disable')) {
-        calls.push({ path, body });
-        return response(config, { success: true });
-      }
-      if (path.endsWith('/js/reload/recover')) {
-        calls.push({ path, body });
-        currentState = 'completed';
-        currentOpId = 'js-reload-2';
-        return response(config, {
-          success: true,
-          opId: currentOpId,
-          state: 'completed',
-          interrupted: false,
-          skippedScripts: [],
-          message: '重载完成',
-        });
-      }
       if (path.endsWith('/js/reload/status')) {
         return response(config, {
           state: currentState,
-          opId: currentOpId,
+          opId: 'js-reload-1',
           trigger: 'web',
-          loopVersion: currentState === 'completed' ? 2 : 1,
+          loopVersion: 1,
           startedAt: 1000,
           finishedAt: currentState === 'loading' ? 0 : 3500,
           elapsedMs: 3200,
-          totalScripts: currentState === 'completed' ? 2 : 3,
-          loadedScripts: currentState === 'completed' ? 2 : 1,
+          totalScripts: 3,
+          loadedScripts: 1,
           currentIndex: 2,
           currentScript:
             currentState === 'loading'
@@ -188,6 +170,164 @@ describe('JS 页面中断确认与跳过确认三按钮流程', () => {
               : undefined,
           interruptRequested: currentState === 'interrupted',
           interruptRequestedAt: currentState === 'interrupted' ? 3200 : 0,
+          runtimeActive: false,
+          keepStopped: false,
+          skippedScripts: [],
+          message: '正在加载脚本 hang.js',
+        });
+      }
+      return response(config, {});
+    };
+
+    const page = mountJsPage();
+    let interruptBtn: ReturnType<typeof page.findAll>[number] | undefined;
+    await vi.waitFor(() => {
+      interruptBtn = page.findAll('button').find(btn => btn.text().includes('中断本次重载'));
+      expect(interruptBtn).toBeDefined();
+    });
+    await interruptBtn!.trigger('click');
+
+    expect(dialogWarningSpy).toHaveBeenCalledTimes(1);
+    const dialogOpts = dialogWarningSpy.mock.calls[0]![0] as CapturedDialogOpts;
+    expect(dialogOpts.title).toBe('确认中断本次重载');
+
+    const contentWrapper = mount(defineComponent({ render: () => dialogOpts.content() }));
+    expect(contentWrapper.text()).toContain('hang.js');
+    expect(contentWrapper.text()).toContain('如果你认为这是一次卡死，请直接选择“禁用问题脚本”');
+    expect(contentWrapper.text()).toContain('自动继续加载其余脚本');
+    expect(contentWrapper.text()).toContain('下次正常重启仍会加载它');
+    contentWrapper.unmount();
+
+    const actionWrapper = mount(defineComponent({ render: () => dialogOpts.action() }));
+    expect(actionWrapper.findAll('button').map(b => b.text().trim())).toEqual([
+      '继续等待',
+      '仅中断',
+      '禁用问题脚本',
+    ]);
+
+    await actionWrapper.findAll('button')[0]!.trigger('click');
+    expect(dialogDestroySpy).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(0);
+
+    await actionWrapper.findAll('button')[1]!.trigger('click');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]!.path).toBe('/sd-api/v2/js/reload/interrupt');
+    actionWrapper.unmount();
+  });
+
+  it('点击「禁用问题脚本」走真实的异步 interrupting -> interrupted 路径，自动禁用并继续加载且无重复警告', async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    let currentState: 'loading' | 'interrupting' | 'interrupted' | 'completed' = 'loading';
+    let currentOpId = 'js-reload-1';
+    let statusPollsAfterInterrupt = 0;
+
+    client.instance.defaults.adapter = async config => {
+      const path = new URL(config.url!, 'http://local').pathname;
+      const body = config.data ? JSON.parse(config.data) : undefined;
+      if (path.endsWith('/js/status')) return response(config, { status: true });
+      if (path.endsWith('/js/record')) return response(config, { outputs: [] });
+      if (path.endsWith('/js/reload/interrupt')) {
+        expect(body).toEqual({
+          opId: 'js-reload-1',
+          execId: 'js-reload-1-exec-2',
+          loopVersion: 1,
+        });
+        calls.push({ path, body });
+        // 真实后端先返回 interrupting，等待解释器退出后再进入 interrupted
+        currentState = 'interrupting';
+        return response(config, {
+          accepted: true,
+          message: '已请求中断，正在等待当前操作返回',
+          status: {
+            state: 'interrupting',
+            opId: currentOpId,
+            trigger: 'web',
+            loopVersion: 1,
+            startedAt: 1000,
+            finishedAt: 0,
+            elapsedMs: 2100,
+            totalScripts: 3,
+            loadedScripts: 1,
+            currentIndex: 2,
+            currentScript: {
+              execId: 'js-reload-1-exec-2',
+              name: 'HangPlugin',
+              author: 'Tester',
+              filename: './data/default/scripts/hang.js',
+              displayFile: 'hang.js',
+              startedAt: 1000,
+              elapsedMs: 2100,
+            },
+            interruptRequested: true,
+            interruptRequestedAt: 3100,
+            runtimeActive: false,
+            keepStopped: false,
+            skippedScripts: [],
+            message: '已请求中断，正在等待当前操作返回',
+          },
+        });
+      }
+      if (path.endsWith('/js/disable')) {
+        calls.push({ path, body });
+        return response(config, { success: true });
+      }
+      if (path.endsWith('/js/reload/recover')) {
+        calls.push({ path, body });
+        currentState = 'completed';
+        currentOpId = 'js-reload-2';
+        return response(config, {
+          success: true,
+          opId: currentOpId,
+          state: 'completed',
+          interrupted: false,
+          skippedScripts: [],
+          message: '重载完成',
+        });
+      }
+      if (path.endsWith('/js/reload/status')) {
+        if (currentState === 'interrupting') {
+          statusPollsAfterInterrupt++;
+          if (statusPollsAfterInterrupt >= 1) {
+            currentState = 'interrupted';
+          }
+        }
+        return response(config, {
+          state: currentState,
+          opId: currentOpId,
+          trigger: 'web',
+          loopVersion: currentState === 'completed' ? 2 : 1,
+          startedAt: 1000,
+          finishedAt: currentState === 'loading' || currentState === 'interrupting' ? 0 : 3500,
+          elapsedMs: 3200,
+          totalScripts: currentState === 'completed' ? 2 : 3,
+          loadedScripts: currentState === 'completed' ? 2 : 1,
+          currentIndex: 2,
+          currentScript:
+            currentState === 'loading' || currentState === 'interrupting'
+              ? {
+                  execId: 'js-reload-1-exec-2',
+                  name: 'HangPlugin',
+                  author: 'Tester',
+                  filename: './data/default/scripts/hang.js',
+                  displayFile: 'hang.js',
+                  startedAt: 1000,
+                  elapsedMs: 3200,
+                }
+              : undefined,
+          interruptedScript:
+            currentState === 'interrupted'
+              ? {
+                  execId: 'js-reload-1-exec-2',
+                  name: 'HangPlugin',
+                  author: 'Tester',
+                  filename: './data/default/scripts/hang.js',
+                  displayFile: 'hang.js',
+                  startedAt: 1000,
+                  elapsedMs: 2300,
+                }
+              : undefined,
+          interruptRequested: currentState === 'interrupting' || currentState === 'interrupted',
+          interruptRequestedAt: currentState === 'loading' ? 0 : 3100,
           runtimeActive: currentState === 'completed',
           keepStopped: false,
           skippedScripts: [],
@@ -198,62 +338,177 @@ describe('JS 页面中断确认与跳过确认三按钮流程', () => {
     };
 
     const page = mountJsPage();
-    await flushUi();
-
-    const interruptBtn = page
-      .findAll('button')
-      .find(btn => btn.text().includes('中断本次重载'));
-    expect(interruptBtn).toBeDefined();
+    let interruptBtn: ReturnType<typeof page.findAll>[number] | undefined;
+    await vi.waitFor(() => {
+      interruptBtn = page.findAll('button').find(btn => btn.text().includes('中断本次重载'));
+      expect(interruptBtn).toBeDefined();
+    });
     await interruptBtn!.trigger('click');
 
-    expect(dialogWarningSpy).toHaveBeenCalledTimes(1);
     const dialogOpts = dialogWarningSpy.mock.calls[0]![0] as CapturedDialogOpts;
-    expect(dialogOpts.title).toBe('确认中断本次重载');
-
-    const contentWrapper = mount(defineComponent({ render: () => dialogOpts.content() }));
-    expect(contentWrapper.text()).toContain('如果你认为这是一次卡死，请直接选择“禁用问题脚本”');
-    expect(contentWrapper.text()).toContain('自动继续加载其余脚本');
-    expect(contentWrapper.text()).toContain('下次正常重启仍会加载它');
-    contentWrapper.unmount();
-
     const actionWrapper = mount(defineComponent({ render: () => dialogOpts.action() }));
-    const buttonTexts = actionWrapper.findAll('button').map(b => b.text().trim());
-    expect(buttonTexts).toEqual(['继续等待', '仅中断', '禁用问题脚本']);
-
-    // 点击「继续等待」仅关闭弹窗，不调用接口
-    await actionWrapper.findAll('button')[0]!.trigger('click');
-    expect(dialogDestroySpy).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-
-    // 点击「仅中断」仅发送中断信号，不禁用也不自动继续加载
-    await actionWrapper.findAll('button')[1]!.trigger('click');
-    await flushUi();
-    expect(calls.map(c => c.path)).toEqual(['/sd-api/v2/js/reload/interrupt']);
-
-    // 重置回 loading 态后，点击「禁用问题脚本」依次发送中断、持久化禁用，并自动调用 reload_all 继续加载其余脚本
-    currentState = 'loading';
-    calls.length = 0;
-    await page.vm.$nextTick();
     await actionWrapper.findAll('button')[2]!.trigger('click');
-    await flushUi();
-    expect(calls).toEqual([
-      {
-        path: '/sd-api/v2/js/reload/interrupt',
-        body: { opId: 'js-reload-1', loopVersion: 1 },
-      },
-      {
-        path: '/sd-api/v2/js/disable',
-        body: { name: 'HangPlugin' },
-      },
-      {
-        path: '/sd-api/v2/js/reload/recover',
-        body: { mode: 'reload_all' },
-      },
-    ]);
+
+    await vi.waitFor(
+      () =>
+        expect(calls).toEqual([
+          {
+            path: '/sd-api/v2/js/reload/interrupt',
+            body: { opId: 'js-reload-1', execId: 'js-reload-1-exec-2', loopVersion: 1 },
+          },
+          {
+            path: '/sd-api/v2/js/disable',
+            body: { name: 'HangPlugin' },
+          },
+          {
+            path: '/sd-api/v2/js/reload/recover',
+            body: { mode: 'reload_all' },
+          },
+        ]),
+      { timeout: 3000 }
+    );
     expect(messageSpy.success).toHaveBeenCalledWith(
       '已永久禁用「HangPlugin」并继续加载其余 JS 扩展'
     );
+    expect(messageSpy.warning).not.toHaveBeenCalled();
     actionWrapper.unmount();
+  });
+
+  it('中断弹窗打开期间若脚本切换到下一个，确认中断仍发送打开弹窗时冻结的脚本三元组', async () => {
+    let activeExecId = 'js-reload-1-exec-1';
+    let activeScriptName = 'SlowFirstPlugin';
+    let sentBody: unknown;
+
+    client.instance.defaults.adapter = async config => {
+      const path = new URL(config.url!, 'http://local').pathname;
+      const body = config.data ? JSON.parse(config.data) : undefined;
+      if (path.endsWith('/js/status')) return response(config, { status: true });
+      if (path.endsWith('/js/record')) return response(config, { outputs: [] });
+      if (path.endsWith('/js/reload/interrupt')) {
+        sentBody = body;
+        return response(config, {
+          accepted: true,
+          message: 'ok',
+          status: {
+            state: 'interrupted',
+            opId: 'js-reload-1',
+            trigger: 'web',
+            loopVersion: 1,
+            startedAt: 1000,
+            finishedAt: 2000,
+            elapsedMs: 1000,
+            totalScripts: 2,
+            loadedScripts: 1,
+            currentIndex: 2,
+            interruptRequested: true,
+            interruptRequestedAt: 1900,
+            runtimeActive: false,
+            keepStopped: false,
+            skippedScripts: [],
+            message: 'interrupted',
+          },
+        });
+      }
+      if (path.endsWith('/js/reload/status')) {
+        return response(config, {
+          state: 'loading',
+          opId: 'js-reload-1',
+          trigger: 'web',
+          loopVersion: 1,
+          startedAt: 1000,
+          finishedAt: 0,
+          elapsedMs: 1500,
+          totalScripts: 2,
+          loadedScripts: activeExecId === 'js-reload-1-exec-1' ? 0 : 1,
+          currentIndex: activeExecId === 'js-reload-1-exec-1' ? 1 : 2,
+          currentScript: {
+            execId: activeExecId,
+            name: activeScriptName,
+            author: 'Tester',
+            filename: `./data/default/scripts/${activeScriptName}.js`,
+            displayFile: `${activeScriptName}.js`,
+            startedAt: 1000,
+            elapsedMs: 1500,
+          },
+          interruptRequested: false,
+          interruptRequestedAt: 0,
+          runtimeActive: false,
+          keepStopped: false,
+          skippedScripts: [],
+          message: 'loading',
+        });
+      }
+      return response(config, {});
+    };
+
+    const page = mountJsPage();
+    let interruptBtn: ReturnType<typeof page.findAll>[number] | undefined;
+    await vi.waitFor(() => {
+      interruptBtn = page.findAll('button').find(btn => btn.text().includes('中断本次重载'));
+      expect(interruptBtn).toBeDefined();
+    });
+    await interruptBtn!.trigger('click');
+
+    // 打开弹窗后，后端推进到下一个脚本，并等待轮询更新页面上的当前脚本
+    activeExecId = 'js-reload-1-exec-2';
+    activeScriptName = 'InnocentSecondPlugin';
+    await vi.waitFor(() => expect(page.text()).toContain('InnocentSecondPlugin'), { timeout: 2000 });
+
+    const dialogOpts = dialogWarningSpy.mock.calls[0]![0] as CapturedDialogOpts;
+    const actionWrapper = mount(defineComponent({ render: () => dialogOpts.action() }));
+    await actionWrapper.findAll('button')[1]!.trigger('click');
+
+    await vi.waitFor(() => expect(sentBody).toBeDefined());
+    expect(sentBody).toEqual({
+      opId: 'js-reload-1',
+      execId: 'js-reload-1-exec-1',
+      loopVersion: 1,
+    });
+    actionWrapper.unmount();
+  });
+
+  it('从总开关关闭状态中断重载后，插件列表区域仍保持可见以便骰主管理脚本', async () => {
+    client.instance.defaults.adapter = async config => {
+      const path = new URL(config.url!, 'http://local').pathname;
+      if (path.endsWith('/js/status')) return response(config, { status: false });
+      if (path.endsWith('/js/record')) return response(config, { outputs: [] });
+      if (path.endsWith('/js/reload/status')) {
+        return response(config, {
+          state: 'interrupted',
+          opId: 'js-reload-off',
+          trigger: 'web',
+          loopVersion: 1,
+          startedAt: 1000,
+          finishedAt: 2000,
+          elapsedMs: 1000,
+          totalScripts: 1,
+          loadedScripts: 0,
+          currentIndex: 1,
+          interruptedScript: {
+            execId: 'js-reload-off-exec-1',
+            name: 'HangPlugin',
+            author: 'Tester',
+            filename: './data/default/scripts/hang.js',
+            displayFile: 'hang.js',
+            startedAt: 1000,
+            elapsedMs: 1000,
+          },
+          interruptRequested: true,
+          interruptRequestedAt: 1900,
+          runtimeActive: false,
+          keepStopped: false,
+          skippedScripts: [],
+          message: '本次重载已中断',
+        });
+      }
+      return response(config, {});
+    };
+
+    const page = mountJsPage();
+    await vi.waitFor(() => {
+      expect(page.find('[data-testid="js-list-stub"]').exists()).toBe(true);
+    });
+    expect(page.text()).toContain('本次重载已中断');
   });
 
   it('点击「跳过该脚本重新加载」弹出三按钮确认框，支持「取消」「仅本次跳过」「禁用问题脚本」', async () => {
@@ -312,12 +567,11 @@ describe('JS 页面中断确认与跳过确认三按钮流程', () => {
     };
 
     const page = mountJsPage();
-    await flushUi();
-
-    const skipBtn = page
-      .findAll('button')
-      .find(btn => btn.text().includes('跳过该脚本重新加载'));
-    expect(skipBtn).toBeDefined();
+    let skipBtn: ReturnType<typeof page.findAll>[number] | undefined;
+    await vi.waitFor(() => {
+      skipBtn = page.findAll('button').find(btn => btn.text().includes('跳过该脚本重新加载'));
+      expect(skipBtn).toBeDefined();
+    });
     await skipBtn!.trigger('click');
 
     expect(dialogWarningSpy).toHaveBeenCalledTimes(1);
@@ -330,27 +584,30 @@ describe('JS 页面中断确认与跳过确认三按钮流程', () => {
     contentWrapper.unmount();
 
     const actionWrapper = mount(defineComponent({ render: () => dialogOpts.action() }));
-    const buttonTexts = actionWrapper.findAll('button').map(b => b.text().trim());
-    expect(buttonTexts).toEqual(['取消', '仅本次跳过', '禁用问题脚本']);
-
-    // 点击「仅本次跳过」仅触发 skip_script 恢复，不禁用脚本
-    await actionWrapper.findAll('button')[1]!.trigger('click');
-    await flushUi();
-    expect(calls).toEqual([
-      {
-        path: '/sd-api/v2/js/reload/recover',
-        body: { mode: 'skip_script', skipScripts: ['./data/default/scripts/hang.js'] },
-      },
+    expect(actionWrapper.findAll('button').map(b => b.text().trim())).toEqual([
+      '取消',
+      '仅本次跳过',
+      '禁用问题脚本',
     ]);
 
-    // 点击「禁用问题脚本」按序持久化禁用并重新加载全部
+    await actionWrapper.findAll('button')[1]!.trigger('click');
+    await vi.waitFor(() =>
+      expect(calls).toEqual([
+        {
+          path: '/sd-api/v2/js/reload/recover',
+          body: { mode: 'skip_script', skipScripts: ['./data/default/scripts/hang.js'] },
+        },
+      ])
+    );
+
     calls.length = 0;
     await actionWrapper.findAll('button')[2]!.trigger('click');
-    await flushUi();
-    expect(calls).toEqual([
-      { path: '/sd-api/v2/js/disable', body: { name: 'HangPlugin' } },
-      { path: '/sd-api/v2/js/reload/recover', body: { mode: 'reload_all' } },
-    ]);
+    await vi.waitFor(() =>
+      expect(calls).toEqual([
+        { path: '/sd-api/v2/js/disable', body: { name: 'HangPlugin' } },
+        { path: '/sd-api/v2/js/reload/recover', body: { mode: 'reload_all' } },
+      ])
+    );
     actionWrapper.unmount();
   });
 
@@ -396,17 +653,17 @@ describe('JS 页面中断确认与跳过确认三按钮流程', () => {
     };
 
     const page = mountJsPage();
-    await flushUi();
-
-    const disableInlineBtn = page
-      .findAll('button')
-      .find(btn => btn.text().trim() === '永久禁用');
-    expect(disableInlineBtn).toBeDefined();
+    let disableInlineBtn: ReturnType<typeof page.findAll>[number] | undefined;
+    await vi.waitFor(() => {
+      disableInlineBtn = page.findAll('button').find(btn => btn.text().trim() === '永久禁用');
+      expect(disableInlineBtn).toBeDefined();
+    });
     await disableInlineBtn!.trigger('click');
-    await flushUi();
 
-    expect(disabledPayloads).toEqual([{ name: 'HangPlugin' }]);
-    expect(page.text()).toContain('已永久禁用');
+    await vi.waitFor(() => {
+      expect(disabledPayloads).toEqual([{ name: 'HangPlugin' }]);
+      expect(page.text()).toContain('已永久禁用');
+    });
     expect(messageSpy.success).toHaveBeenCalledWith('已永久禁用「HangPlugin」，下次重启将不再加载');
   });
 });
