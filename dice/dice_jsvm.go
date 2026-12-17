@@ -979,7 +979,13 @@ func (d *Dice) discoverJsScripts() []*JsScriptInfo {
 	var jsInfos []*JsScriptInfo
 	// 解析内置脚本
 	_ = filepath.Walk(builtinPath, func(p string, info fs.FileInfo, err error) error {
-		if err != nil || info == nil {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				d.Logger.Errorf("遍历内置脚本路径失败(%s): %v", p, err)
+			}
+			return nil
+		}
+		if info == nil {
 			return nil
 		}
 		if isScriptFile(p) {
@@ -1006,7 +1012,13 @@ func (d *Dice) discoverJsScripts() []*JsScriptInfo {
 
 	// 解析第三方脚本
 	_ = filepath.Walk(path, func(p string, info fs.FileInfo, err error) error {
-		if err != nil || info == nil {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				d.Logger.Errorf("遍历脚本路径失败(%s): %v", p, err)
+			}
+			return nil
+		}
+		if info == nil {
 			return nil
 		}
 		if info.IsDir() && info.Name() == "_builtin" {
