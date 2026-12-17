@@ -163,3 +163,22 @@ seal.ext.register(ext);
 		t.Fatalf("expected status=true startupSkipped=false after reload, got %+v", statusResp.Body.Item)
 	}
 }
+
+func TestExecuteReturnsControlledErrorWhenPrinterNotReady(t *testing.T) {
+	_, d, svc := newStartupSkipAPIService(t)
+	d.JsInit()
+	// 模拟事件循环已发布但 JsPrinter 尚未就绪或已置空的边界状态。
+	d.JsPrinter = nil
+
+	_, execErr := svc.Execute(t.Context(), &ExecuteReq{Body: JsExecuteReqBody{Value: "1+1"}})
+	if execErr == nil {
+		t.Fatal("expected controlled error when JsPrinter is nil")
+	}
+	var statusErr huma.StatusError
+	if !errors.As(execErr, &statusErr) {
+		t.Fatalf("expected huma.StatusError, got %T: %v", execErr, execErr)
+	}
+	if statusErr.GetStatus() != http.StatusInternalServerError {
+		t.Fatalf("expected HTTP 500 InternalServerError, got %d (%v)", statusErr.GetStatus(), execErr)
+	}
+}

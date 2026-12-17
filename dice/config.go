@@ -2703,6 +2703,8 @@ func (d *Dice) Save(isAuto bool) {
 
 	configStartTime := time.Now()
 	if d.LastUpdatedTime != 0 {
+		cfgSnapshot := d.Config
+		cfgSnapshot.DisabledJsScripts = d.disabledJsScriptsSnapshot()
 		totalConf := &struct {
 			// copy from Dice
 			ImSession     *IMSession  `jsbind:"imSession"     json:"-"             yaml:"imSession"`
@@ -2718,7 +2720,7 @@ func (d *Dice) Save(isAuto bool) {
 			d.CommandPrefix,
 			d.DiceMasters,
 
-			d.Config,
+			cfgSnapshot,
 		}
 		a, err1 := yaml.Marshal(totalConf)
 		advancedData, err2 := yaml.Marshal(d.AdvancedConfig)

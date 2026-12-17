@@ -280,11 +280,9 @@ func (s *Service) Reload(_ context.Context, _ *cmn.Empty) (*SimpleItemResponse, 
 	if s.dm.JustForTest {
 		return response.NewItemResponse(JsSimpleResult{Success: false, TestMode: true}), nil
 	}
-	if !s.dice.JsReloadLock.TryLock() {
+	if !s.dice.TryJsReload() {
 		return nil, huma.Error400BadRequest("正在重载中，请稍后再试")
 	}
-	defer s.dice.JsReloadLock.Unlock()
-	s.dice.JsReload()
 	return response.NewItemResponse(JsSimpleResult{Success: true}), nil
 }
 
@@ -353,11 +351,12 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 		return nil, huma.Error500InternalServerError("JS运行时未就绪")
 	}
 	loop := s.dice.ExtLoopManager.GetWebLoop()
-	if loop == nil {
+	printer := s.dice.JsPrinter
+	if loop == nil || printer == nil {
 		return nil, huma.Error500InternalServerError("JS运行时未就绪")
 	}
 
-	s.dice.JsPrinter.RecordStart()
+	printer.RecordStart()
 
 	var lastRet goja.Value
 	waitRun := make(chan struct{})
@@ -365,7 +364,7 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 		defer close(waitRun)
 		defer func() {
 			if r := recover(); r != nil {
-				s.dice.JsPrinter.Error(fmt.Sprintf("JS脚本报错: %v", r))
+				printer.Error(fmt.Sprintf("JS脚本报错: %v", r))
 			}
 		}()
 
@@ -376,7 +375,7 @@ func (s *Service) Execute(_ context.Context, req *ExecuteReq) (*ExecuteItemRespo
 	})
 	<-waitRun
 
-	outputs := s.dice.JsPrinter.RecordEnd()
+	outputs := printer.RecordEnd()
 	resp := JsExecuteResp{
 		Ret:     lastRet,
 		Outputs: outputs,

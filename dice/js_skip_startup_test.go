@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"sealdice-core/dice/service"
 	"sealdice-core/model"
@@ -324,5 +327,117 @@ func TestDisabledJsScriptsConcurrentWithDiscovery(t *testing.T) {
 			_ = d.JsFindScriptByFilename(scriptPath)
 		}
 	}()
+	wg.Wait()
+}
+
+func TestDisabledJsScriptsConcurrentToggleAndSave(t *testing.T) {
+	d := newStartupSkipTestDice(t, true)
+	scriptPath := filepath.Join(d.BaseConfig.DataDir, "scripts", "save_race.js")
+	if err := os.WriteFile(scriptPath, []byte(`// ==UserScript==
+// @name SaveRaceTarget
+// @author Alice
+// @version 1.0.0
+// ==/UserScript==
+`), 0o644); err != nil {
+		t.Fatalf("write save_race.js: %v", err)
+	}
+	d.JsDiscoverScriptsOnly()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 30 {
+			name := "SaveRaceTarget_" + strconv.Itoa(i%5)
+			JsDisable(d, name)
+			JsEnable(d, name)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 30 {
+			snap := d.disabledJsScriptsSnapshot()
+			if _, marshalErr := yaml.Marshal(snap); marshalErr != nil {
+				t.Errorf("yaml.Marshal(disabledJsScriptsSnapshot) failed: %v", marshalErr)
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+func TestTsScriptNeedCompiledConcurrentSnapshot(t *testing.T) {
+	d := newStartupSkipTestDice(t, false)
+	tsPath := filepath.Join(d.BaseConfig.DataDir, "scripts", "sample.ts")
+	if err := os.WriteFile(tsPath, []byte(`// ==UserScript==
+// @name SampleTS
+// @author Alice
+// @version 1.0.0
+// ==/UserScript==
+const x: number = 1 + 2;
+`), 0o644); err != nil {
+		t.Fatalf("write sample.ts: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 3 {
+			d.JsReload()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 40 {
+			_, _ = d.JsScriptListSnapshot()
+		}
+	}()
+	wg.Wait()
+
+	d.jsScriptListMu.RLock()
+	foundCompiled := false
+	for _, info := range d.JsScriptList {
+		if info != nil && info.Name == "SampleTS" && info.needCompiled {
+			foundCompiled = true
+		}
+	}
+	d.jsScriptListMu.RUnlock()
+	if !foundCompiled {
+		t.Fatal("expected SampleTS to have needCompiled=true set before publication")
+	}
+}
+
+func TestTryJsReloadSerializesWithDirectJsReload(t *testing.T) {
+	d := newStartupSkipTestDice(t, true)
+	d.ApplyJsStartupSkip()
+
+	// 模拟已有重载正在持有 JsReloadLock：TryJsReload 必须立即返回 false，且不提前清除 startupSkipped。
+	d.JsReloadLock.Lock()
+	if d.TryJsReload() {
+		d.JsReloadLock.Unlock()
+		t.Fatal("expected TryJsReload to return false while JsReloadLock is held")
+	}
+	if !d.IsJsStartupSkipped() {
+		d.JsReloadLock.Unlock()
+		t.Fatal("expected startupSkipped preserved while reload lock is held")
+	}
+	d.JsReloadLock.Unlock()
+
+	if !d.TryJsReload() {
+		t.Fatal("expected TryJsReload to succeed once JsReloadLock is released")
+	}
+	if d.IsJsStartupSkipped() {
+		t.Fatal("expected startupSkipped cleared after TryJsReload completes")
+	}
+
+	// 验证并发直接调用 JsReload 串行化完成且无竞态。
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for range 2 {
+		go func() {
+			defer wg.Done()
+			d.JsReload()
+		}()
+	}
 	wg.Wait()
 }

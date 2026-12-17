@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -120,6 +121,12 @@ func (d *Dice) JsFindScriptByFilename(filename string) *JsScriptInfo {
 	return nil
 }
 
+func (d *Dice) disabledJsScriptsSnapshot() map[string]bool {
+	d.jsScriptListMu.RLock()
+	defer d.jsScriptListMu.RUnlock()
+	return maps.Clone((&d.Config).DisabledJsScripts)
+}
+
 func formatJsScriptPath(p string) string {
 	if filepath.IsAbs(p) {
 		return p
@@ -148,11 +155,11 @@ func (d *Dice) JsInit() {
 		eventloop.WithDebugLog(true),
 		eventloop.WithLogger(d.Logger))
 	_ = fetch.Enable(loop, goproxy.NewProxyHttpServer())
-	versionID := d.ExtLoopManager.SetLoop(loop)
-
 	printer := &PrinterFunc{d, false, []string{}}
 	d.JsPrinter = printer
 	reg.RegisterNativeModule("console", console.RequireWithPrinter(printer))
+
+	versionID := d.ExtLoopManager.SetLoop(loop)
 
 	d.JsScriptCron = cron.New()
 	d.JsScriptCronLock = &sync.Mutex{}
@@ -739,6 +746,9 @@ func (d *Dice) JsInit() {
 }
 
 func (d *Dice) JsShutdown() {
+	d.JsReloadLock.Lock()
+	defer d.JsReloadLock.Unlock()
+
 	(&d.Config).JsEnable = false
 	d.jsStartupSkipped.Store(false)
 	d.jsClear()
@@ -828,7 +838,13 @@ func (d *Dice) discoverJsScripts() []*JsScriptInfo {
 	var jsInfos []*JsScriptInfo
 	// 解析内置脚本
 	_ = filepath.Walk(builtinPath, func(p string, info fs.FileInfo, err error) error {
-		if err != nil || info == nil {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				d.Logger.Errorf("遍历内置脚本路径失败(%s): %v", p, err)
+			}
+			return nil
+		}
+		if info == nil {
 			return nil
 		}
 		if isScriptFile(p) {
@@ -855,7 +871,13 @@ func (d *Dice) discoverJsScripts() []*JsScriptInfo {
 
 	// 解析第三方脚本
 	_ = filepath.Walk(path, func(p string, info fs.FileInfo, err error) error {
-		if err != nil || info == nil {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				d.Logger.Errorf("遍历脚本路径失败(%s): %v", p, err)
+			}
+			return nil
+		}
+		if info == nil {
 			return nil
 		}
 		if info.IsDir() && info.Name() == "_builtin" {
@@ -969,10 +991,6 @@ func (d *Dice) JsLoadScripts() {
 			d.Logger.Infof("正在加载脚本「%s:%s:%s」，其依赖：%s", jsInfo.Author, jsInfo.Name, jsInfo.Version, strings.Join(depends, "、"))
 		}
 
-		if strings.ToLower(filepath.Ext(jsInfo.Filename)) == ".ts" {
-			jsInfo.needCompiled = true
-		}
-
 		d.JsLoadScriptRaw(jsInfo)
 	}
 	// 统一在所有脚本加载完后应用扩展默认设置
@@ -981,6 +999,22 @@ func (d *Dice) JsLoadScripts() {
 }
 
 func (d *Dice) JsReload() {
+	d.JsReloadLock.Lock()
+	defer d.JsReloadLock.Unlock()
+	d.jsReloadLocked()
+}
+
+// TryJsReload 尝试非阻塞获取重载锁并执行 JS 重载；若已有重载正在进行则返回 false。
+func (d *Dice) TryJsReload() bool {
+	if !d.JsReloadLock.TryLock() {
+		return false
+	}
+	defer d.JsReloadLock.Unlock()
+	d.jsReloadLocked()
+	return true
+}
+
+func (d *Dice) jsReloadLocked() {
 	startTime := time.Now()
 	d.Logger.Infof("JsReload: 开始重载")
 
@@ -1258,6 +1292,9 @@ func (d *Dice) jsParseMetaInto(target *[]*JsScriptInfo, s string, installTime ti
 		jsInfo.UpdateUrls = updateUrls
 	}
 
+	if strings.ToLower(filepath.Ext(jsInfo.Filename)) == ".ts" {
+		jsInfo.needCompiled = true
+	}
 	if len(errMsg) > 0 {
 		jsInfo.Enable = false
 		jsInfo.ErrText = strings.Join(errMsg, "\n")

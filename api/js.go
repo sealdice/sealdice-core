@@ -37,7 +37,8 @@ func jsExec(c echo.Context) error {
 			"err":    "本次启动已通过 --skip-js 跳过 JS 自动加载，请先在 JS 管理页点击「重载 JS」初始化运行环境",
 		})
 	}
-	if myDice.ExtLoopManager == nil || myDice.JsPrinter == nil {
+	printer := myDice.JsPrinter
+	if myDice.ExtLoopManager == nil || printer == nil {
 		return c.JSON(200, map[string]interface{}{
 			"result": false,
 			"err":    "JS运行时未就绪",
@@ -63,20 +64,20 @@ func jsExec(c echo.Context) error {
 	waitRun := make(chan int, 1)
 
 	var ret goja.Value
-	myDice.JsPrinter.RecordStart()
+	printer.RecordStart()
 	loop.RunOnLoop(func(vm *goja.Runtime) {
 		defer func() {
 			// 防止崩掉进程
 			if r := recover(); r != nil {
 				// fmt.Println("xx", r.(goja.Exception))
-				myDice.JsPrinter.Error(fmt.Sprintf("JS脚本报错: %v", r))
+				printer.Error(fmt.Sprintf("JS脚本报错: %v", r))
 			}
 			waitRun <- 1
 		}()
 		ret, err = vm.RunString(source)
 	})
 	<-waitRun
-	outputs := myDice.JsPrinter.RecordEnd()
+	outputs := printer.RecordEnd()
 
 	var retFinal interface{}
 	if ret != nil {
@@ -158,12 +159,9 @@ func jsReload(c echo.Context) error {
 	}
 	// 尝试取锁，如果取不到，说明正在后台重载中
 	// TODO:用户提示模式？
-	locked := myDice.JsReloadLock.TryLock()
-	if !locked {
+	if !myDice.TryJsReload() {
 		return c.NoContent(400)
 	}
-	defer myDice.JsReloadLock.Unlock()
-	myDice.JsReload()
 	return c.NoContent(200)
 }
 
