@@ -235,7 +235,7 @@ func uploadV105(env UploadEnv) (string, string, error) {
 		return "", env.Notice, err
 	}
 
-	url = parquetUploadToSealBackends(env, b)
+	url = parquetUploadToSealBackends(env, b.Bytes())
 	if errDB := service.LogSetUploadInfo(env.Db, env.GroupID, env.LogName, url); errDB != nil {
 		env.Log.Errorf("记录Log上传信息失败: %v", errDB)
 	}
@@ -300,13 +300,13 @@ func formatAndBackupV105(env *UploadEnv, tempLog *os.File, parquetFile *bytes.Bu
 	return nil
 }
 
-func parquetUploadToSealBackends(env UploadEnv, data io.Reader) string {
-	// 逐个尝试所有后端地址
+func parquetUploadToSealBackends(env UploadEnv, data []byte) string {
+	// 逐个尝试所有后端地址，为每次请求创建独立读取器避免重试发送空内容
 	for _, backend := range env.Backends {
 		if backend == "" {
 			continue
 		}
-		ret := uploadToBackendParquet(env, backend, data)
+		ret := uploadToBackendParquet(env, backend, bytes.NewReader(data))
 		if ret != "" {
 			return ret
 		}
