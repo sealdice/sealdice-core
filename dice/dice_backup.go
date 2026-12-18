@@ -1,6 +1,7 @@
 package dice
 
 import (
+	stdzip "archive/zip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,6 +82,48 @@ const (
 		BackupSelectionNames |
 		BackupSelectionResources
 )
+
+var backupFileNamePattern = regexp.MustCompile(`^(bak_\d{6}_\d{6}(?:_auto)?_r([0-9a-f]{1,16}))_([0-9a-f]{8})\.zip$`)
+
+// ParseBackupFilename 校验文件名是否为有效的海豹备份压缩包，并返回解析出的备份选择掩码。
+func ParseBackupFilename(name string) (uint64, bool) {
+	if name == "" ||
+		strings.ContainsAny(name, `/\`) ||
+		filepath.IsAbs(name) ||
+		filepath.VolumeName(name) != "" ||
+		filepath.Base(name) != name {
+		return 0, false
+	}
+	matches := backupFileNamePattern.FindStringSubmatch(name)
+	if len(matches) != 4 {
+		return 0, false
+	}
+	selection, err := strconv.ParseUint(matches[2], 16, 64)
+	if err != nil {
+		return 0, false
+	}
+	if crypto.CalculateSHA512Str([]byte(matches[1]))[:8] != matches[3] {
+		return 0, false
+	}
+	return selection, true
+}
+
+// IsValidBackupFilename 判断文件名是否为有效的海豹备份压缩包。
+func IsValidBackupFilename(name string) bool {
+	_, ok := ParseBackupFilename(name)
+	return ok
+}
+
+// isCompleteBackupZip 通过校验 ZIP 中央目录判断备份压缩包是否已写入完整，
+// 避免正在写入或中途崩溃残留的残缺文件挤占保留数量。
+func isCompleteBackupZip(path string) bool {
+	reader, err := stdzip.OpenReader(path)
+	if err != nil {
+		return false
+	}
+	_ = reader.Close()
+	return true
+}
 
 func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error) {
 	_ = os.MkdirAll(BackupDir, 0o755)
@@ -401,10 +445,16 @@ func (dm *DiceManager) BackupClean(fromAuto bool) (err error) {
 
 	fileInfos := make([]os.FileInfo, 0, len(files))
 	for _, f := range files {
-		if f.IsDir() {
+		if f.IsDir() || !f.Type().IsRegular() {
 			continue
 		}
-		if fi, err := f.Info(); err == nil {
+		if !IsValidBackupFilename(f.Name()) {
+			continue
+		}
+		if !isCompleteBackupZip(filepath.Join(BackupDir, f.Name())) {
+			continue
+		}
+		if fi, err := f.Info(); err == nil && fi.Mode().IsRegular() {
 			fileInfos = append(fileInfos, fi)
 		}
 	}
