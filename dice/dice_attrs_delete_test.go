@@ -1,4 +1,4 @@
-package dice
+package dice //nolint:testpackage
 
 import (
 	"path/filepath"
@@ -11,7 +11,9 @@ import (
 	"sealdice-core/utils/constant"
 )
 
-func migrateAttrsTable(t *testing.T, db interface{ GetDataDB(constant.DBMode) *gorm.DB }) {
+func migrateAttrsTable(t *testing.T, db interface {
+	GetDataDB(constant.DBMode) *gorm.DB
+}) {
 	t.Helper()
 	if err := db.GetDataDB(constant.WRITE).AutoMigrate(&model.AttributesItemModel{}); err != nil {
 		t.Fatalf("AutoMigrate AttributesItemModel: %v", err)
@@ -34,8 +36,8 @@ func TestAttributesItemDeleteMarksDirtyAndPersistsAcrossRestart(t *testing.T) {
 	}
 	item.Store("力量", ds.NewIntVal(60))
 	item.Store("敏捷", ds.NewIntVal(50))
-	if err := am1.CheckForSave(); err != nil {
-		t.Fatalf("initial CheckForSave: %v", err)
+	if saveErr := am1.CheckForSave(); saveErr != nil {
+		t.Fatalf("initial CheckForSave: %v", saveErr)
 	}
 	if !item.IsSaved {
 		t.Fatal("expected IsSaved=true after initial CheckForSave")
@@ -52,8 +54,8 @@ func TestAttributesItemDeleteMarksDirtyAndPersistsAcrossRestart(t *testing.T) {
 	if item.IsSaved {
 		t.Fatal("expected IsSaved=false after deleting existing attribute")
 	}
-	if err := am1.CheckForSave(); err != nil {
-		t.Fatalf("post-delete CheckForSave: %v", err)
+	if saveErr := am1.CheckForSave(); saveErr != nil {
+		t.Fatalf("post-delete CheckForSave: %v", saveErr)
 	}
 	if !item.IsSaved {
 		t.Fatal("expected IsSaved=true after persisting deletion")
@@ -121,13 +123,13 @@ func TestStDelAndDndBuffDeletePersistAcrossRestart(t *testing.T) {
 
 	sendDND(".set dnd")
 	sendDND(".buff 力量:2 敏捷:1")
-	if err := d.AttrsManager.CheckForSave(); err != nil {
-		t.Fatalf("CheckForSave after .buff: %v", err)
+	if saveErr := d.AttrsManager.CheckForSave(); saveErr != nil {
+		t.Fatalf("CheckForSave after .buff: %v", saveErr)
 	}
 
 	sendDND(".buff del 力量")
-	if err := d.AttrsManager.CheckForSave(); err != nil {
-		t.Fatalf("CheckForSave after .buff del: %v", err)
+	if saveErr := d.AttrsManager.CheckForSave(); saveErr != nil {
+		t.Fatalf("CheckForSave after .buff del: %v", saveErr)
 	}
 
 	reloadedDND1 := &AttrsManager{db: d.DBOperator}
@@ -143,8 +145,8 @@ func TestStDelAndDndBuffDeletePersistAcrossRestart(t *testing.T) {
 	}
 
 	sendDND(".buff clr")
-	if err := d.AttrsManager.CheckForSave(); err != nil {
-		t.Fatalf("CheckForSave after .buff clr: %v", err)
+	if saveErr := d.AttrsManager.CheckForSave(); saveErr != nil {
+		t.Fatalf("CheckForSave after .buff clr: %v", saveErr)
 	}
 
 	reloadedDND2 := &AttrsManager{db: d.DBOperator}
