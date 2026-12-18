@@ -479,7 +479,7 @@ func (d *Dice) registerCoreCommands() {
 	cmdFind := &CmdItemInfo{
 		Name:      "find",
 		ShortHelp: helpForFind,
-		Help:      "查询指令，通常使用全文搜索(x86版)或快速查询(arm, 移动版):\n" + helpForFind,
+		Help:      "查询指令，支持搜索词条标题和正文：\n" + helpForFind,
 		// 写不下了
 		// + "\n注: 默认搭载的《怪物之锤查询》来自蜜瓜包、October整理\n默认搭载的COC《魔法大典》来自魔骨，NULL，Dr.Amber整理\n默认搭载的DND系列文档来自DicePP项目"
 		Solve: func(ctx *MsgContext, msg *Message, cmdArgs *CmdArgs) CmdExecuteResult {
