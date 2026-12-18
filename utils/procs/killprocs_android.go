@@ -3,12 +3,18 @@
 package procs
 
 import (
+	"errors"
+	"os"
 	"syscall"
 )
 
 func (p *Process) KillProcess() error {
 	cmd := p.Cmd
-	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	return err
 }
 func (p *Process) Setpgid() {
 	cmd := p.Cmd
