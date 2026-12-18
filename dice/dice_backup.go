@@ -81,6 +81,18 @@ const (
 		BackupSelectionResources
 )
 
+// statOptionalBackupDir 区分可选备份目录“不存在或非目录”（可跳过）与真实访问错误（需上报）。
+func statOptionalBackupDir(statFn func(string) (fs.FileInfo, error), dir string) (bool, error) {
+	info, err := statFn(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return info.IsDir(), nil
+}
+
 func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error) {
 	_ = os.MkdirAll(BackupDir, 0o755)
 	currentDice := dm.GetDice()
@@ -125,16 +137,34 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 		stat, err := os.Stat(fn)
 		return err == nil && !stat.IsDir()
 	}
-	dirOK := func(fn string) bool {
-		stat, err := os.Stat(fn)
-		return err == nil && stat.IsDir()
-	}
 
 	var firstBackupErr error
 	recordBackupErr := func(err error) {
 		if firstBackupErr == nil && err != nil {
 			firstBackupErr = err
 		}
+	}
+
+	checkOptionalDir := func(targetDice *Dice, label, dir string) bool {
+		isDir, statErr := statOptionalBackupDir(os.Stat, dir)
+		if statErr != nil {
+			if targetDice != nil {
+				targetDice.Logger.Errorf("备份 %s 失败: 无法访问目录 %s, 原因: %v", label, dir, statErr)
+			} else {
+				logger.Errorf("备份 %s 失败: 无法访问目录 %s, 原因: %v", label, dir, statErr)
+			}
+			recordBackupErr(statErr)
+			return false
+		}
+		if !isDir {
+			if targetDice != nil {
+				targetDice.Logger.Warnf("备份 %s 失败: 不存在或不是目录", label)
+			} else {
+				logger.Warnf("备份 %s 失败: 不存在或不是目录", label)
+			}
+			return false
+		}
+		return true
 	}
 
 	backup := func(d *Dice, fn string) {
@@ -173,7 +203,24 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 		}
 	}
 
-	backupDir := func(path string, info fs.FileInfo, _ error) error {
+	handleWalkErr := func(targetDice *Dice, path string, err error) bool {
+		if err == nil {
+			return false
+		}
+		// 根目录存在性已由 checkOptionalDir 前置确认；活动遍历中出现的任何错误（含中途文件消失）均视为备份失败。
+		if targetDice != nil {
+			targetDice.Logger.Errorf("备份目录遍历失败: %s, 原因: %v", path, err)
+		} else {
+			logger.Errorf("备份目录遍历失败: %s, 原因: %v", path, err)
+		}
+		recordBackupErr(err)
+		return true
+	}
+
+	backupDir := func(path string, info fs.FileInfo, err error) error {
+		if handleWalkErr(nil, path, err) || info == nil {
+			return nil
+		}
 		if !info.IsDir() {
 			backup(nil, path)
 		}
@@ -182,9 +229,12 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 
 	backup(nil, "data/dice.yaml")
 
-	if sel&BackupSelectionDecks != 0 {
+	if sel&BackupSelectionDecks != 0 && checkOptionalDir(nil, "decks", "data/decks") {
 		cfgGlb.Decks = true
-		_ = filepath.Walk("data/decks", func(path string, info fs.FileInfo, _ error) error {
+		_ = filepath.Walk("data/decks", func(path string, info fs.FileInfo, err error) error {
+			if handleWalkErr(nil, path, err) || info == nil {
+				return nil
+			}
 			if !info.IsDir() {
 				backup(nil, path)
 				return nil
@@ -200,40 +250,24 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 		})
 	}
 
-	if sel&BackupSelectionHelpDoc != 0 {
-		if !dirOK("data/helpdoc") {
-			logger.Warn("备份 helpdoc 失败: 不存在或不是目录")
-		} else {
-			cfgGlb.HelpDoc = true
-			_ = filepath.Walk("data/helpdoc", backupDir)
-		}
+	if sel&BackupSelectionHelpDoc != 0 && checkOptionalDir(nil, "helpdoc", "data/helpdoc") {
+		cfgGlb.HelpDoc = true
+		_ = filepath.Walk("data/helpdoc", backupDir)
 	}
 
-	if sel&BackupSelectionCensor != 0 {
-		if !dirOK("data/censor") {
-			logger.Warn("备份 censor 失败: 不存在或不是目录")
-		} else {
-			cfgGlb.Censor = true
-			_ = filepath.Walk("data/censor", backupDir)
-		}
+	if sel&BackupSelectionCensor != 0 && checkOptionalDir(nil, "censor", "data/censor") {
+		cfgGlb.Censor = true
+		_ = filepath.Walk("data/censor", backupDir)
 	}
 
-	if sel&BackupSelectionNames != 0 {
-		if !dirOK("data/names") {
-			logger.Warn("备份 names 失败: 不存在或不是目录")
-		} else {
-			cfgGlb.Names = true
-			_ = filepath.Walk("data/names", backupDir)
-		}
+	if sel&BackupSelectionNames != 0 && checkOptionalDir(nil, "names", "data/names") {
+		cfgGlb.Names = true
+		_ = filepath.Walk("data/names", backupDir)
 	}
 
-	if sel&BackupSelectionImages != 0 {
-		if !dirOK("data/images") {
-			logger.Warn("备份 images 失败: 不存在或不是目录")
-		} else {
-			cfgGlb.Images = true
-			_ = filepath.Walk("data/images", backupDir)
-		}
+	if sel&BackupSelectionImages != 0 && checkOptionalDir(nil, "images", "data/images") {
+		cfgGlb.Images = true
+		_ = filepath.Walk("data/images", backupDir)
 	}
 
 	withJS := sel&BackupSelectionJS != 0
@@ -274,24 +308,30 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 
 	backup(d, filepath.Join(dataDir, "configs/text-template.yaml"))
 
-	_ = filepath.WalkDir(filepath.Join(dataDir, "extensions/reply"), func(path string, info fs.DirEntry, _ error) error {
-		// NOTE(Xiangze Li): copied from dice.ReplyReload. Should extract as function, but I'm lazy
-		if info.IsDir() {
-			if strings.EqualFold(info.Name(), "assets") || strings.EqualFold(info.Name(), "images") {
-				return fs.SkipDir
+	replyDir := filepath.Join(dataDir, "extensions/reply")
+	if checkOptionalDir(d, "reply", replyDir) {
+		_ = filepath.WalkDir(replyDir, func(path string, info fs.DirEntry, err error) error {
+			if handleWalkErr(d, path, err) || info == nil {
+				return nil
+			}
+			// NOTE(Xiangze Li): copied from dice.ReplyReload. Should extract as function, but I'm lazy
+			if info.IsDir() {
+				if strings.EqualFold(info.Name(), "assets") || strings.EqualFold(info.Name(), "images") {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if strings.HasPrefix(info.Name(), ".reply") || info.Name() == "info.yaml" {
+				return nil
+			}
+
+			ext := filepath.Ext(path)
+			if ext == ".yaml" || ext == "" {
+				backup(d, path)
 			}
 			return nil
-		}
-		if strings.HasPrefix(info.Name(), ".reply") || info.Name() == "info.yaml" {
-			return nil
-		}
-
-		ext := filepath.Ext(path)
-		if ext == ".yaml" || ext == "" {
-			backup(d, path)
-		}
-		return nil
-	})
+		})
+	}
 
 	for _, i := range d.ImSession.EndPoints {
 		if i.Platform == "QQ" {
@@ -311,31 +351,42 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 	}
 
 	if withJS {
-		_ = filepath.WalkDir(filepath.Join(dataDir, "scripts"), func(path string, info fs.DirEntry, _ error) error {
-			if info.IsDir() {
-				if info.Name() == "_builtin" {
-					return filepath.SkipDir
+		scriptsDir := filepath.Join(dataDir, "scripts")
+		if checkOptionalDir(d, "scripts", scriptsDir) {
+			_ = filepath.WalkDir(scriptsDir, func(path string, info fs.DirEntry, err error) error {
+				if handleWalkErr(d, path, err) || info == nil {
+					return nil
 				}
-				return nil
-			}
-			if filepath.Ext(info.Name()) == ".js" {
-				backup(d, path)
-			}
-			return nil
-		})
-		extDataDir := filepath.Join(dataDir, "extensions")
-		_ = filepath.WalkDir(extDataDir, func(path string, info fs.DirEntry, err error) error {
-			if info.IsDir() {
-				if filepath.Dir(path) == extDataDir {
-					if ext := d.ExtFind(info.Name(), false); ext == nil || !ext.IsJsExt {
+				if info.IsDir() {
+					if info.Name() == "_builtin" {
 						return filepath.SkipDir
 					}
+					return nil
+				}
+				if filepath.Ext(info.Name()) == ".js" {
+					backup(d, path)
 				}
 				return nil
-			}
-			backup(d, path)
-			return nil
-		})
+			})
+		}
+		extDataDir := filepath.Join(dataDir, "extensions")
+		if checkOptionalDir(d, "extensions", extDataDir) {
+			_ = filepath.WalkDir(extDataDir, func(path string, info fs.DirEntry, err error) error {
+				if handleWalkErr(d, path, err) || info == nil {
+					return nil
+				}
+				if info.IsDir() {
+					if filepath.Dir(path) == extDataDir {
+						if ext := d.ExtFind(info.Name(), false); ext == nil || !ext.IsJsExt {
+							return filepath.SkipDir
+						}
+					}
+					return nil
+				}
+				backup(d, path)
+				return nil
+			})
+		}
 	}
 
 	// 写入文件信息
@@ -390,7 +441,11 @@ func (dm *DiceManager) BackupClean(fromAuto bool) (err error) {
 		return err
 	}
 	defer func() { _ = backupDir.Close() }()
-	if i, _ := backupDir.Stat(); !i.IsDir() {
+	info, statErr := backupDir.Stat()
+	if statErr != nil {
+		return statErr
+	}
+	if !info.IsDir() {
 		return fmt.Errorf("backup directory %q is not a directory", BackupDir)
 	}
 
