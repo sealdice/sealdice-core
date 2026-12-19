@@ -432,7 +432,15 @@ func (d *Dice) JsInit() {
 				panic(errors.New("插件cron未成功初始化")) // 按理是不会发生的
 			}
 
-			task := JsScriptTask{cron: scriptCron, key: key, task: fn, lock: ei.dice.JsScriptCronLock, logger: ei.dice.Logger}
+			task := JsScriptTask{
+				cron:        scriptCron,
+				key:         key,
+				task:        fn,
+				lock:        ei.dice.JsScriptCronLock,
+				logger:      ei.dice.Logger,
+				loopManager: d.ExtLoopManager,
+				loopVersion: versionID,
+			}
 			expr := value
 			if key != "" {
 				if config := d.ConfigManager.getConfig(ei.Name, key); config != nil {
@@ -1528,6 +1536,11 @@ type JsScriptTask struct {
 	entryID  *cron.EntryID
 	lock     *sync.Mutex
 
+	// 定时任务由 cron 的 goroutine 触发，但 goja.Runtime 不是并发安全的，
+	// 必须切回注册该任务时所在的事件循环执行，否则会与 setTimeout 等回调并发访问 VM。
+	loopManager *JsLoopManager
+	loopVersion int64
+
 	logger *zap.SugaredLogger
 }
 
@@ -1548,7 +1561,31 @@ func (t *JsScriptTask) run() {
 	}
 	defer t.lock.Unlock()
 	t.lock.Lock()
-	t.task(taskCtx)
+
+	if t.loopManager == nil {
+		t.task(taskCtx)
+		return
+	}
+	loop, err := t.loopManager.GetLoop(t.loopVersion)
+	if err != nil || loop == nil {
+		// JS 环境已重载或关闭，旧任务不再执行
+		t.logger.Warnf("插件定时任务的运行环境已过期，跳过执行: %v", err)
+		return
+	}
+	done := make(chan struct{})
+	if !loop.RunOnLoop(func(_ *goja.Runtime) {
+		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				t.logger.Errorf("插件定时任务异常: %v", r)
+			}
+		}()
+		t.task(taskCtx)
+	}) {
+		t.logger.Warn("插件定时任务提交到事件循环失败，跳过执行")
+		return
+	}
+	<-done
 }
 
 func (t *JsScriptTask) On() bool {
