@@ -2519,13 +2519,16 @@ func (d *Dice) registerCoreCommands() {
 					if charId != "" {
 						if !am.CharCheckExists(ctx.Player.UserID, b) {
 							attrs := lo.Must(am.LoadById(charId))
-							attrs.Name = b
+							attrs.SetName(b)
 							if charId == getBindingId() {
 								// 如果是当前绑定的ID，连名字一起改
 								setCurPlayerName(b)
 							}
-							attrs.LastModifiedTime = time.Now().Unix()
-							attrs.SaveToDB(am.db) // 直接保存
+							if err := am.SaveItem(attrs); err != nil {
+								ctx.Dice.Logger.Error("保存数据失败", err.Error())
+								ReplyToSender(ctx, msg, "保存数据失败，请稍后重试")
+								return CmdExecuteResult{Matched: true, Solved: true}
+							}
 							ReplyToSender(ctx, msg, "操作完成")
 						} else {
 							ReplyToSender(ctx, msg, "此角色名已存在")
@@ -2560,7 +2563,7 @@ func (d *Dice) registerCoreCommands() {
 						lo.Must0(am.CharBind("", ctx.Group.GroupID, ctx.Player.UserID))
 						attrs := lo.Must(am.LoadById(charId))
 
-						name := attrs.Name
+						name := attrs.GetName()
 						setCurPlayerName(name)
 						VarSetValueStr(ctx, "$t角色名", name)
 						ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "核心:角色管理_绑定_解除"))
@@ -2648,8 +2651,7 @@ func (d *Dice) registerCoreCommands() {
 							return true
 						})
 
-						attrsExisting.Name = name
-						attrsExisting.SetSheetType(ctx.Group.System)
+						attrsExisting.SetMeta(name, ctx.Group.System)
 						ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "核心:角色管理_储存成功"))
 					} else {
 						ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "核心:角色管理_储存失败_已绑定"))

@@ -911,17 +911,17 @@ func TextMapCompatibleCheck(d *Dice, category, k string, textItems []TextTemplat
 			// $g
 			if attrs, _ := am.LoadById("UI-Group:2101"); attrs != nil {
 				attrs.Clear()
-				attrs.IsSaved = true
+				attrs.MarkSaved()
 			}
 			// $m
 			if attrs, _ := am.LoadById("UI:1101"); attrs != nil {
 				attrs.Clear()
-				attrs.IsSaved = true
+				attrs.MarkSaved()
 			}
 			// 群内临时人物卡
 			if attrs, _ := am.LoadById("UI-Group:2101-UI:1101"); attrs != nil {
 				attrs.Clear()
-				attrs.IsSaved = true
+				attrs.MarkSaved()
 			}
 
 			// $t

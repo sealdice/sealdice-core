@@ -286,7 +286,7 @@ func cmdStValueMod(mctx *MsgContext, tmpl *GameSystemTemplate, attrs *Attributes
 	}
 
 	// 获取当前值（在 ToMod 可能重定向名称后再读取）
-	curVal, _ := attrs.valueMap.Load(i.name)
+	curVal, _ := attrs.LoadX(i.name)
 	if curVal == nil {
 		curVal, _, _, _ = tmpl.GetDefaultValue(i.name)
 	}
@@ -409,7 +409,7 @@ func cmdStReadOrMod(ctx *MsgContext, tmpl *GameSystemTemplate, text string) (r *
 	return vm.Ret, toSetItems, toModItems, err
 }
 
-func cmdStCharFormat1(mctx *MsgContext, tmpl *GameSystemTemplate, vars *ds.ValueMap) {
+func cmdStCharFormat1(mctx *MsgContext, tmpl *GameSystemTemplate, attrs *AttributesItem) {
 	if tmpl != nil {
 		toRemove := map[string]bool{}
 		toAdd := map[string]*ds.VMValue{}
@@ -417,7 +417,7 @@ func cmdStCharFormat1(mctx *MsgContext, tmpl *GameSystemTemplate, vars *ds.Value
 		// 先转存一次的原因是后面获取默认值时，可能会死锁
 		// TODO: 对新的map来说这个问题是否也存在？
 		backups := map[string]*ds.VMValue{}
-		vars.Range(func(key string, value *ds.VMValue) bool {
+		attrs.Range(func(key string, value *ds.VMValue) bool {
 			backups[key] = value
 			return true
 		})
@@ -443,10 +443,10 @@ func cmdStCharFormat1(mctx *MsgContext, tmpl *GameSystemTemplate, vars *ds.Value
 		}
 
 		for k := range toRemove {
-			vars.Delete(k)
+			attrs.Delete(k)
 		}
 		for k, v := range toAdd {
-			vars.Store(k, v)
+			attrs.Store(k, v)
 		}
 	}
 }
@@ -455,12 +455,14 @@ func cmdStCharFormat(mctx *MsgContext, tmpl *GameSystemTemplate) {
 	attrs := lo.Must(mctx.Dice.AttrsManager.LoadByCtx(mctx))
 
 	if tmpl != nil {
-		cmdStCharFormat1(mctx, tmpl, attrs.valueMap) // 这里不标记值改动，因为SetSheetType会做
+		cmdStCharFormat1(mctx, tmpl, attrs)
+		attrs.SetSheetType(mctx.Group.System)
 		err := mctx.Dice.AttrsManager.CheckAndFreeUnused()
 		if err != nil {
 			logger.M().Errorf("check and free unused attrs error: %v", err)
 			return
 		}
+		return
 	}
 
 	attrs.SetSheetType(mctx.Group.System)
@@ -767,7 +769,7 @@ func getCmdStBase(soi CmdStOverrideInfo) *CmdItemInfo {
 
 					var textItems []string
 					var appendedText []string
-					chName := lo.Must(mctx.Dice.AttrsManager.LoadByCtx(mctx)).Name
+					chName := lo.Must(mctx.Dice.AttrsManager.LoadByCtx(mctx)).GetName()
 					for _, i := range toModItems {
 						cmdStValueMod(mctx, tmpl, attrs, commandInfo, i, cmdArgs, &soi)
 						VarSetValueStr(mctx, "$t当前绑定角色", chName)
