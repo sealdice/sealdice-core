@@ -2,6 +2,7 @@ package dice
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,17 +80,23 @@ func TestJsScriptTaskRunsOnEventLoop(t *testing.T) {
 	}
 }
 
-// JS 环境重载后（loop 版本变化），旧任务应跳过执行且不会卡住。
+// JS 环境重载后（loop 版本变化），旧任务应跳过执行且不会卡住，
+// 也不能跑到替换后的新 loop 上。
 func TestJsScriptTaskSkipsStaleLoop(t *testing.T) {
-	loop := eventloop.NewEventLoop()
-	loop.Start()
+	oldLoop := eventloop.NewEventLoop()
+	oldLoop.Start()
 	mgr := NewJsLoopManager()
-	version := mgr.SetLoop(loop)
-	mgr.SetLoop(nil) // 模拟重载/关闭：旧 loop 被终止，版本号递增
+	version := mgr.SetLoop(oldLoop)
 
-	called := false
+	// 模拟重载：装上一个正在运行的新 loop，旧 loop 被终止，版本号递增
+	newLoop := eventloop.NewEventLoop()
+	newLoop.Start()
+	mgr.SetLoop(newLoop)
+	defer mgr.SetLoop(nil)
+
+	var called atomic.Bool
 	task := &JsScriptTask{
-		task:        func(JsScriptTaskCtx) { called = true },
+		task:        func(JsScriptTaskCtx) { called.Store(true) },
 		lock:        &sync.Mutex{},
 		logger:      zap.NewNop().Sugar(),
 		loopManager: mgr,
@@ -106,7 +113,11 @@ func TestJsScriptTaskSkipsStaleLoop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("过期任务的 run() 没有返回")
 	}
-	if called {
-		t.Fatal("过期 loop 上的任务不应被执行")
+	// 确认新 loop 上已排队的工作都处理完后，任务仍未被执行
+	flushed := make(chan struct{})
+	newLoop.RunOnLoop(func(*goja.Runtime) { close(flushed) })
+	<-flushed
+	if called.Load() {
+		t.Fatal("过期任务不应被执行，也不应跑到新 loop 上")
 	}
 }
