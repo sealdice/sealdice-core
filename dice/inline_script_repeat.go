@@ -39,7 +39,7 @@ func formatInlineScriptRepeats(ctx *MsgContext, s string, eval inlineScriptEvalu
 			continue
 		}
 
-		times, ok := parseInlineScriptRepeatTimes(ctx, part.count)
+		times, ok := parseInlineScriptRepeatTimes(part.count)
 		if !ok {
 			out.WriteString(inlineScriptRepeatTooManyError)
 			continue
@@ -110,13 +110,9 @@ func diceExprTextBaseRepeats(ctx *MsgContext, s string, flags RollExtraFlags) (*
 	return result, lastDetail, nil
 }
 
-func parseInlineScriptRepeatTimes(ctx *MsgContext, raw string) (uint64, bool) {
+func parseInlineScriptRepeatTimes(raw string) (uint64, bool) {
 	times, err := strconv.ParseUint(raw, 10, 64)
-	maxTimes := ctx.Dice.Config.MaxExecuteTime
-	if maxTimes <= 0 {
-		maxTimes = DefaultConfig.MaxExecuteTime
-	}
-	if err != nil || times > uint64(^uint(0)>>1) || (times > 1 && times > uint64(maxTimes)) {
+	if err != nil {
 		return 0, false
 	}
 	return times, true
@@ -129,7 +125,16 @@ func repeatInlineScriptContinuously(
 	eval inlineScriptEvaluator,
 ) (string, error) {
 	var out strings.Builder
+	if vm := ctx.vm; vm != nil {
+		savedOpCount := vm.NumOpCount
+		// 连续执行共享变量，但每一轮都是独立的一次脚本调用。不要让它占用
+		// 模板其它部分的算力额度；单轮内部的死循环仍受 OpCountLimit 保护。
+		defer func() { vm.NumOpCount = savedOpCount }()
+	}
 	for range times {
+		if ctx.vm != nil {
+			ctx.vm.NumOpCount = 0
+		}
 		got, err := eval(ctx, body)
 		out.WriteString(got)
 		if err != nil {
@@ -155,7 +160,9 @@ func repeatInlineScriptIndependently(
 	var baselineTemp *ds.ValueMap
 	if ctx.Player != nil {
 		originalTemp = ctx.Player.ValueMapTemp
-		baselineTemp = cloneScriptValueMap(originalTemp)
+		if originalTemp != nil {
+			baselineTemp = cloneScriptValueMap(originalTemp)
+		}
 	}
 	attrSnapshots := snapshotInlineScriptAttrs(ctx)
 
@@ -167,30 +174,43 @@ func repeatInlineScriptIndependently(
 		restoreInlineScriptAttrs(attrSnapshots)
 	}()
 
+	// 独立执行之间需要重置的是变量状态，不是虚拟机本身。整个重复过程只创建
+	// 一个工作 VM，每轮复用它的变量表；避免按执行次数分配整套 VM、解析器和字节码。
+	ctx.vm = nil
+	ctx.CreateVmIfNotExists()
+	workerVM := ctx.vm
+	if savedVM != nil {
+		workerVM.Config = savedVM.Config
+		workerVM.RandSrc = savedVM.RandSrc
+	} else {
+		// 没有外层 VM 时，CreateVmIfNotExists 创建的初始上下文就是每一轮的基线。
+		baselineAttrs = cloneScriptValueMap(workerVM.Attrs)
+	}
+
+	var workingTemp *ds.ValueMap
+	if ctx.Player != nil && baselineTemp != nil {
+		workingTemp = &ds.ValueMap{}
+	}
+
 	var out strings.Builder
 	for range times {
 		if ctx.Player != nil {
-			if originalTemp == nil {
+			if baselineTemp == nil {
 				ctx.Player.ValueMapTemp = nil
 			} else {
-				ctx.Player.ValueMapTemp = cloneScriptValueMap(baselineTemp)
+				resetScriptValueMap(workingTemp, baselineTemp)
+				ctx.Player.ValueMapTemp = workingTemp
 			}
 		}
 
-		// 每次执行都使用全新的 dicescript 上下文，保留模板外层传入的局部变量作为初始值。
-		ctx.vm = nil
-		ctx.CreateVmIfNotExists()
-		if savedVM != nil {
-			ctx.vm.Config = savedVM.Config
-			ctx.vm.RandSrc = savedVM.RandSrc
-		}
-		if baselineAttrs != nil {
-			ctx.vm.Attrs.Range(func(name string, _ *ds.VMValue) bool {
-				ctx.vm.Attrs.Delete(name)
-				return true
-			})
-			copyScriptValueMap(ctx.vm.Attrs, baselineAttrs)
-		}
+		// 复用工作 VM，但每轮恢复模板外层传入的局部变量和 VM 的单次执行状态。
+		resetScriptValueMap(workerVM.Attrs, baselineAttrs)
+		workerVM.NumOpCount = 0
+		workerVM.IsComputedLoaded = false
+		workerVM.Error = nil
+		workerVM.Ret = nil
+		workerVM.DetailSpans = nil
+		clear(workerVM.CustomFlag)
 
 		got, err := eval(ctx, body)
 		out.WriteString(got)
@@ -217,6 +237,30 @@ func copyScriptValueMap(dst, src *ds.ValueMap) {
 	src.Range(func(name string, value *ds.VMValue) bool {
 		if value != nil {
 			dst.Store(name, value.Clone())
+		}
+		return true
+	})
+}
+
+// resetScriptValueMap 将 dst 的键值恢复到只读基线。保留已有键，仅删除脚本
+// 新增的键，再写回基线中的值指针，这样逐轮清理不需要复制 VMValue 或重建表。
+func resetScriptValueMap(dst, baseline *ds.ValueMap) {
+	if dst == nil {
+		return
+	}
+	var extra []string
+	dst.Range(func(name string, _ *ds.VMValue) bool {
+		if _, ok := baseline.Load(name); !ok {
+			extra = append(extra, name)
+		}
+		return true
+	})
+	for _, name := range extra {
+		dst.Delete(name)
+	}
+	baseline.Range(func(name string, value *ds.VMValue) bool {
+		if value != nil {
+			dst.Store(name, value)
 		}
 		return true
 	})
@@ -300,7 +344,7 @@ func restoreInlineScriptAttrs(snapshots []inlineScriptAttrSnapshot) {
 			item.valueMap.Delete(name)
 		}
 		for name, value := range snapshot.values {
-			item.valueMap.Store(name, value.Clone())
+			item.valueMap.Store(name, value)
 		}
 		item.LastModifiedTime = snapshot.lastModified
 		item.LastUsedTime = snapshot.lastUsed

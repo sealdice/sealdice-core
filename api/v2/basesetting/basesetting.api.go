@@ -134,6 +134,10 @@ func (s *Service) buildValue() BaseSettingValueResp {
 		cocRule = "dg"
 	}
 	maxExec := strconv.FormatInt(s.dice.Config.MaxExecuteTime, 10)
+	maxDeckDraw := s.dice.Config.MaxDeckDrawCount
+	if maxDeckDraw <= 0 {
+		maxDeckDraw = dice.DefaultConfig.MaxDeckDrawCount
+	}
 	maxCard := strconv.FormatInt(s.dice.Config.MaxCocCardGen, 10)
 	emailPassword := ""
 	if s.dice.Config.MailPassword != "" {
@@ -196,6 +200,7 @@ func (s *Service) buildValue() BaseSettingValueResp {
 		DefaultCocRuleIndex:      cocRule,
 		MaxCocCardGen:            maxCard,
 		MaxExecuteTime:           maxExec,
+		MaxDeckDrawCount:         strconv.FormatInt(maxDeckDraw, 10),
 		MessageDelayRangeStart:   s.dice.Config.MessageDelayRangeStart,
 		MessageDelayRangeEnd:     s.dice.Config.MessageDelayRangeEnd,
 		QuitInactiveThreshold:    s.dice.Config.QuitInactiveThreshold.Hours() / 24,
@@ -253,6 +258,7 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 		target *int64
 	}{
 		{"maxExecuteTime", patch.MaxExecuteTime, &config.MaxExecuteTime},
+		{"maxDeckDrawCount", patch.MaxDeckDrawCount, &config.MaxDeckDrawCount},
 		{"maxCocCardGen", patch.MaxCocCardGen, &config.MaxCocCardGen},
 	} {
 		if field.value != nil {

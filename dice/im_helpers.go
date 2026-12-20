@@ -23,8 +23,6 @@ var (
 	inlineDrawRe = regexp.MustCompile(`(?:(\d+)[ \t]*)?#\{DRAW-(\{?\S+?\}?)\}`)
 )
 
-const inlineDrawTooManyError = "<%抽取错误-次数超过上限%>"
-
 type forwardMsgSender interface {
 	SendGroupForwardMsg(ctx *MsgContext, groupID string, nodes []forwardNode) bool
 	SendPrivateForwardMsg(ctx *MsgContext, userID string, nodes []forwardNode) bool
@@ -680,13 +678,14 @@ func CompatibleReplace(ctx *MsgContext, s string) string {
 			times := 1
 			if m[2] != -1 {
 				count, err := strconv.ParseUint(s[m[2]:m[3]], 10, 64)
-				maxTimes := ctx.Dice.Config.MaxExecuteTime
+				maxTimes := ctx.Dice.Config.MaxDeckDrawCount
 				if maxTimes <= 0 {
-					maxTimes = DefaultConfig.MaxExecuteTime
+					maxTimes = DefaultConfig.MaxDeckDrawCount
 				}
 				if err != nil || count > uint64(^uint(0)>>1) ||
 					(count > 1 && count > uint64(maxTimes)) {
-					s = s[:m[0]] + inlineDrawTooManyError + s[m[1]:]
+					VarSetValueStr(ctx, "$t次数", s[m[2]:m[3]])
+					s = s[:m[0]] + DiceFormatTmpl(ctx, "其它:抽牌_轮数过多警告") + s[m[1]:]
 					continue
 				}
 				times = int(count)

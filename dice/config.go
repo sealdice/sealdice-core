@@ -1182,6 +1182,9 @@ func setupBaseTextTemplate(d *Dice) {
 			"抽牌_分隔符": {
 				{`\n\n`, 1},
 			},
+			"抽牌_轮数过多警告": {
+				{`牌堆抽取{$t次数}次？{核心:骰子名字}觉得这太多了。`, 1},
+			},
 			"抽牌_结果前缀": {
 				{``, 1},
 			},
@@ -1925,6 +1928,11 @@ func setupBaseTextTemplate(d *Dice) {
 			"抽牌_分隔符": {
 				SubType:   ".draw",
 				ExtraText: "多个抽取结果之间的分隔符",
+			},
+			"抽牌_轮数过多警告": {
+				SubType:   ".draw",
+				ExtraText: "一次抽取的次数超过“牌堆调用次数上限”时显示，.draw 命令和 #{DRAW-牌组} 共用此文案",
+				Vars:      []string{"$t次数"},
 			},
 			"随机名字": {
 				SubType: ".name/.namednd",

@@ -275,6 +275,39 @@ func TestPatchRejectsDisablingGM(t *testing.T) {
 	}
 }
 
+func TestDeckDrawLimitSettingRoundTrip(t *testing.T) {
+	svc, d := newTestBaseSettingService(t)
+	if got := d.Config.MaxDeckDrawCount; got != 12 {
+		t.Fatalf("default MaxDeckDrawCount = %d, want 12", got)
+	}
+
+	rec := putSettings(t, svc, `{"maxDeckDrawCount":"23"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := d.Config.MaxDeckDrawCount; got != 23 {
+		t.Fatalf("MaxDeckDrawCount = %d, want 23", got)
+	}
+	resp, err := svc.GetValue(t.Context(), &request.Empty{})
+	if err != nil {
+		t.Fatalf("GetValue: %v", err)
+	}
+	if got := resp.Body.Item.MaxDeckDrawCount; got != "23" {
+		t.Fatalf("response MaxDeckDrawCount = %q, want %q", got, "23")
+	}
+	if got := d.Config.MaxExecuteTime; got != 12 {
+		t.Fatalf("patch changed MaxExecuteTime to %d", got)
+	}
+
+	rec = putSettings(t, svc, `{"maxDeckDrawCount":"0"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("zero status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := d.Config.MaxDeckDrawCount; got != 23 {
+		t.Fatalf("rejected patch changed MaxDeckDrawCount to %d", got)
+	}
+}
+
 func ptr[T any](value T) *T { return &value }
 
 func putSettings(t *testing.T, svc *Service, body string) *httptest.ResponseRecorder {

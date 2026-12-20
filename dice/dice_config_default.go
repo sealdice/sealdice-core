@@ -72,6 +72,7 @@ var DefaultConfig = Config{
 	ExtConfig{
 		DefaultCocRuleIndex: 0,
 		MaxExecuteTime:      12,
+		MaxDeckDrawCount:    12,
 		MaxCocCardGen:       5,
 		CocCardMergeForward: false,
 		ExtDefaultSettings:  make([]*ExtDefaultSettingItem, 0),

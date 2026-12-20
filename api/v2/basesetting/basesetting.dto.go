@@ -54,6 +54,7 @@ type BaseSettingValueResp struct {
 	DefaultCocRuleIndex      string                              `json:"defaultCocRuleIndex"`
 	MaxCocCardGen            string                              `json:"maxCocCardGen"`
 	MaxExecuteTime           string                              `json:"maxExecuteTime"`
+	MaxDeckDrawCount         string                              `json:"maxDeckDrawCount"`
 	MessageDelayRangeStart   float64                             `json:"messageDelayRangeStart"`
 	MessageDelayRangeEnd     float64                             `json:"messageDelayRangeEnd"`
 	QuitInactiveThreshold    float64                             `json:"quitInactiveThreshold"`
@@ -105,6 +106,7 @@ type BaseSettingPatch struct {
 	DefaultCocRuleIndex      *string                              `json:"defaultCocRuleIndex,omitempty"`
 	MaxCocCardGen            *string                              `json:"maxCocCardGen,omitempty"`
 	MaxExecuteTime           *string                              `json:"maxExecuteTime,omitempty"`
+	MaxDeckDrawCount         *string                              `json:"maxDeckDrawCount,omitempty"`
 	MessageDelayRangeStart   *float64                             `json:"messageDelayRangeStart,omitempty"`
 	MessageDelayRangeEnd     *float64                             `json:"messageDelayRangeEnd,omitempty"`
 	QuitInactiveThreshold    *float64                             `json:"quitInactiveThreshold,omitempty"`

@@ -3,6 +3,8 @@ package dice
 
 import (
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	ds "github.com/sealdice/dicescript"
@@ -125,7 +127,7 @@ func TestInlineScriptRepeatV2LocalScope(t *testing.T) {
 	run(`{a}`, "8")
 }
 
-func TestInlineScriptRepeatLimitAndError(t *testing.T) {
+func TestInlineScriptRepeatUnlimitedAndError(t *testing.T) {
 	for _, engine := range []struct {
 		name string
 		fn   func(*MsgContext, string) (string, error)
@@ -136,18 +138,20 @@ func TestInlineScriptRepeatLimitAndError(t *testing.T) {
 		t.Run(engine.name, func(t *testing.T) {
 			d, ctx := newScriptRepeatTestContext(t)
 			oldMax := d.Config.MaxExecuteTime
-			d.Config.MaxExecuteTime = 3
+			d.Config.MaxExecuteTime = 1
 			t.Cleanup(func() { d.Config.MaxExecuteTime = oldMax })
 
 			got, err := engine.fn(ctx, `3#{1+1}`)
 			if err != nil || got != "222" {
 				t.Fatalf("three executions = %q, %v; want %q, nil", got, err, "222")
 			}
-			for _, input := range []string{`4#{1+1}`, `999999999999999999999999#{1+1}`} {
-				gotOverLimit, overLimitErr := engine.fn(ctx, input)
-				if overLimitErr != nil || gotOverLimit != inlineScriptRepeatTooManyError {
-					t.Fatalf("over-limit %q = %q, %v; want marker, nil", input, gotOverLimit, overLimitErr)
-				}
+			got, err = engine.fn(ctx, `4#{1+1}`)
+			if err != nil || got != "2222" {
+				t.Fatalf("four executions with MaxExecuteTime=1 = %q, %v; want %q, nil", got, err, "2222")
+			}
+			got, err = engine.fn(ctx, `999999999999999999999999#{1+1}`)
+			if err != nil || got != inlineScriptRepeatTooManyError {
+				t.Fatalf("unrepresentable count = %q, %v; want marker, nil", got, err)
 			}
 
 			got, err = engine.fn(ctx, `0#{this is invalid @@@}`)
@@ -157,6 +161,82 @@ func TestInlineScriptRepeatLimitAndError(t *testing.T) {
 			_, err = engine.fn(ctx, `2#{1/0}`)
 			if err == nil {
 				t.Fatal("an error inside the repeated body should be returned")
+			}
+		})
+	}
+}
+
+func TestInlineScriptRepeatManyTimes(t *testing.T) {
+	const rounds = 500
+	for _, engine := range []struct {
+		name string
+		fn   func(*MsgContext, string) (string, error)
+	}{
+		{name: "V1", fn: DiceFormatV1},
+		{name: "V2", fn: DiceFormatV2},
+	} {
+		t.Run(engine.name, func(t *testing.T) {
+			_, ctx := newScriptRepeatTestContext(t)
+			if got, err := engine.fn(ctx, `{$tA = 5}`); err != nil || got != "5" {
+				t.Fatalf("set baseline = %q, %v", got, err)
+			}
+
+			independent := strconv.Itoa(rounds) + `#{% $tA = $tA + 1; $tA %}`
+			got, err := engine.fn(ctx, independent)
+			if err != nil || got != strings.Repeat("6", rounds) {
+				t.Fatalf("independent x%d: len=%d err=%v, want repeated 6", rounds, len(got), err)
+			}
+			if afterIndependent, afterErr := engine.fn(ctx, `{$tA}`); afterErr != nil || afterIndependent != "5" {
+				t.Fatalf("baseline after independent runs = %q, %v; want 5", afterIndependent, afterErr)
+			}
+
+			var want strings.Builder
+			for value := 6; value < 6+rounds; value++ {
+				want.WriteString(strconv.Itoa(value))
+			}
+			continuous := strconv.Itoa(rounds) + `#{$tA = $tA + 1; $tA}`
+			got, err = engine.fn(ctx, continuous)
+			if err != nil || got != want.String() {
+				t.Fatalf("continuous x%d: len=%d err=%v, want consecutive outputs", rounds, len(got), err)
+			}
+			if finalValue, finalErr := engine.fn(ctx, `{$tA}`); finalErr != nil || finalValue != strconv.Itoa(5+rounds) {
+				t.Fatalf("final value = %q, %v; want %d", finalValue, finalErr, 5+rounds)
+			}
+		})
+	}
+}
+
+func TestInlineScriptRepeatStillEnforcesOpCountWithinOneRun(t *testing.T) {
+	for _, input := range []string{
+		`1#{while 1 {}}`,
+		`2#{while 1 {}}`,
+		`2#{% while 1 {} %}`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			_, ctx := newScriptRepeatTestContext(t)
+			if got, err := DiceFormatV2(ctx, input); err == nil {
+				t.Fatalf("format %q = %q, nil; want per-run operation limit error", input, got)
+			}
+		})
+	}
+}
+
+func TestInlineScriptRepeatDoesNotSpendOuterOpCount(t *testing.T) {
+	for _, input := range []string{
+		`3#{1+1}`,
+		`3#{% 1+1 %}`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			_, ctx := newScriptRepeatTestContext(t)
+			ctx.CreateVmIfNotExists()
+			ctx.vm.Config.OpCountLimit = 30000
+			ctx.vm.NumOpCount = 29999
+
+			if got, err := DiceFormatV2(ctx, input); err != nil || got != "222" {
+				t.Fatalf("format %q = %q, %v; want %q without using outer operation budget", input, got, err, "222")
+			}
+			if got := ctx.vm.NumOpCount; got != 29999 {
+				t.Fatalf("outer NumOpCount after %q = %d, want 29999", input, got)
 			}
 		})
 	}
@@ -172,7 +252,7 @@ func TestInlineScriptRepeatViaDiceExprTextBase(t *testing.T) {
 	} {
 		t.Run(engine.name, func(t *testing.T) {
 			d, ctx := newScriptRepeatTestContext(t)
-			d.Config.MaxExecuteTime = 3
+			d.Config.MaxExecuteTime = 1
 			run := func(input, want string) {
 				t.Helper()
 				result, _, err := DiceExprTextBase(ctx, input, engine.flags)
@@ -194,7 +274,7 @@ func TestInlineScriptRepeatViaDiceExprTextBase(t *testing.T) {
 			run(`3#{$tA = $tA + 1; $tA}`, "678")
 			run(`{$tA}`, "8")
 			run(`0#{% this is invalid @@@ %}`, "")
-			run(`4#{1+1}`, inlineScriptRepeatTooManyError)
+			run(`4#{1+1}`, "2222")
 			_, _, err := DiceExprTextBase(ctx, `2#{1/0}`, engine.flags)
 			if err == nil {
 				t.Fatal("an error inside the repeated body should be returned")

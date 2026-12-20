@@ -67,4 +67,18 @@ func TestDiceConfigSetAcceptsCRNGRandomMode(t *testing.T) {
 	if got := testDice.Config.DiceRandomMode; got == string(dice.DiceRandomModeGM) {
 		t.Fatal("legacy endpoint saved gm while GM source is disabled")
 	}
+
+	deckReq := httptest.NewRequest(http.MethodPost, "/sd-api/configs/dice", strings.NewReader(`{"maxDeckDrawCount":"23"}`))
+	deckReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	deckReq.Header.Set("Token", token)
+	deckRec := httptest.NewRecorder()
+	if err := DiceConfigSet(e.NewContext(deckReq, deckRec)); err != nil {
+		t.Fatalf("DiceConfigSet(maxDeckDrawCount) error = %v", err)
+	}
+	if deckRec.Code != http.StatusOK {
+		t.Fatalf("deck limit status = %d, body = %s", deckRec.Code, deckRec.Body.String())
+	}
+	if got := testDice.Config.MaxDeckDrawCount; got != 23 {
+		t.Fatalf("MaxDeckDrawCount = %d, want 23", got)
+	}
 }

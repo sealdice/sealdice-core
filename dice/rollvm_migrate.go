@@ -862,12 +862,31 @@ func DiceFormatV2(ctx *MsgContext, s string) (string, error) { //nolint:revive
 
 	s = CompatibleReplace(ctx, s)
 
-	return formatInlineScriptRepeats(ctx, s, formatDiceV2Chunk)
+	return formatInlineScriptRepeats(ctx, s, newDiceV2ChunkEvaluator())
 }
 
-func formatDiceV2Chunk(ctx *MsgContext, s string) (string, error) {
-	// 隐藏的内置字符串符号 \x1e
-	v, err := ctx.vm.RunExpr("\x1e"+s+"\x1e", true)
+// newDiceV2ChunkEvaluator 为一次模板格式化创建求值器。RunExpr 每次调用都会
+// 新建函数数据；复用它最近一次编译的函数，可以让重复脚本只解析、编译一次。
+func newDiceV2ChunkEvaluator() inlineScriptEvaluator {
+	var lastExpr string
+	var lastFn *ds.VMValue
+	return func(ctx *MsgContext, s string) (string, error) {
+		expr := "\x1e" + s + "\x1e"
+		if lastFn == nil || lastExpr != expr {
+			lastExpr = expr
+			lastFn = ds.NewFunctionValRaw(&ds.FunctionData{Expr: expr})
+		}
+
+		vm := ctx.vm
+		oldErr := vm.Error
+		v := lastFn.FuncInvokeRaw(vm, nil, true)
+		err := vm.Error
+		vm.Error = oldErr
+		return formatDiceV2ChunkResult(s, v, err)
+	}
+}
+
+func formatDiceV2ChunkResult(s string, v *ds.VMValue, err error) (string, error) {
 	if err != nil || v == nil {
 		// fmt.Println("脚本执行出错V2f: ", s, "->", err)
 		errText := "格式化错误V2:" + strconv.Quote(s)

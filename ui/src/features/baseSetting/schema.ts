@@ -497,6 +497,16 @@ export const baseSettingSchema = normalizeBaseSettingSchema({
                 hint: '.r n# 中 n 的最大值，1-25 之间，默认 12。',
               }
             ),
+            field(
+              'max-deck-draw-count',
+              'maxDeckDrawCount',
+              '牌堆调用次数上限',
+              'text',
+              ['牌堆上限', '#{DRAW-牌组}', '.draw 多抽'],
+              {
+                hint: '.draw 多抽次数的最大值，默认 12。',
+              }
+            ),
           ],
         },
         {

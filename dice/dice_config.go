@@ -66,6 +66,9 @@ func (c *Config) LoadYamlConfig(data []byte) error {
 		return err
 	}
 	c.migrateOld2Version1()
+	if c.MaxDeckDrawCount <= 0 {
+		c.MaxDeckDrawCount = DefaultConfig.MaxDeckDrawCount
+	}
 	return nil
 }
 
@@ -208,6 +211,7 @@ type QuitInactiveConfig struct {
 type ExtConfig struct {
 	DefaultCocRuleIndex int64 `jsbind:"defaultCocRuleIndex" json:"-" yaml:"defaultCocRuleIndex"`                   // 默认coc index
 	MaxExecuteTime      int64 `jsbind:"maxExecuteTime"      json:"-" yaml:"maxExecuteTime"`                        // 最大骰点次数
+	MaxDeckDrawCount    int64 `jsbind:"maxDeckDrawCount"    json:"-" yaml:"maxDeckDrawCount"`                      // 牌堆调用次数上限
 	MaxCocCardGen       int64 `jsbind:"maxCocCardGen"       json:"-" yaml:"maxCocCardGen"`                         // 最大coc制卡数
 	CocCardMergeForward bool  `jsbind:"cocCardMergeForward" json:"cocCardMergeForward" yaml:"cocCardMergeForward"` // COC制卡是否使用合并转发（默认关闭）
 

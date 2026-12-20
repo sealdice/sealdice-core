@@ -59,23 +59,30 @@ func TestCompatibleReplaceInlineDrawCount(t *testing.T) {
 
 func TestCompatibleReplaceInlineDrawLimit(t *testing.T) {
 	d := newInlineDrawTestDice(t)
-	d.Config.MaxExecuteTime = 2
+	d.Config.MaxExecuteTime = 1
+	d.Config.MaxDeckDrawCount = 2
 	ctx := &MsgContext{Dice: d}
+	d.TextMapRaw["其它"]["抽牌_轮数过多警告"] = TextTemplateItemList{{"牌堆警告，请求了{$t次数}次", 1}}
+	d.GenerateTextMap()
+	wantWarning := "牌堆警告，请求了3次"
 
 	if got := CompatibleReplace(ctx, "2#{DRAW-答案}"); got != "甲\n\n甲" {
 		t.Fatalf("two draws result = %q", got)
 	}
-	for _, input := range []string{
-		"3#{DRAW-答案}",
-		"999999999999999999999999999999#{DRAW-答案}",
-	} {
-		if got := CompatibleReplace(ctx, input); got != inlineDrawTooManyError {
-			t.Fatalf("over-limit input %q result = %q", input, got)
+	for _, vmVersion := range []string{"v1", "v2"} {
+		d.Config.VMVersionForCustomText = vmVersion
+		if got := CompatibleReplace(ctx, "3#{DRAW-答案}"); got != wantWarning {
+			t.Fatalf("over-limit inline draw (%s) result = %q, want %q", vmVersion, got, wantWarning)
+		}
+		hugeCount := "999999999999999999999999999999"
+		hugeWarning := "牌堆警告，请求了" + hugeCount + "次"
+		if got := CompatibleReplace(ctx, hugeCount+"#{DRAW-答案}"); got != hugeWarning {
+			t.Fatalf("overflow inline draw (%s) result = %q, want %q", vmVersion, got, hugeWarning)
 		}
 	}
 
-	// 零值按未配置处理，沿用默认上限，而不是禁止所有重复抽取。
-	d.Config.MaxExecuteTime = 0
+	// 零值按未配置处理，沿用牌堆的默认上限，而不是禁止所有重复抽取或回落到骰点轮数上限。
+	d.Config.MaxDeckDrawCount = 0
 	if got := CompatibleReplace(ctx, "3#{DRAW-答案}"); got != "甲\n\n甲\n\n甲" {
 		t.Fatalf("default-limit result = %q", got)
 	}

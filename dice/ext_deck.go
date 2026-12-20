@@ -803,8 +803,13 @@ func RegisterBuiltinExtDeck(d *Dice) {
 					// if times > 5 {
 					// 	times = 5
 					// }
-					if times > int(ctx.Dice.Config.MaxExecuteTime) {
-						ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "核心:骰点_轮数过多警告"))
+					maxDrawCount := ctx.Dice.Config.MaxDeckDrawCount
+					if maxDrawCount <= 0 {
+						maxDrawCount = DefaultConfig.MaxDeckDrawCount
+					}
+					if int64(times) > maxDrawCount {
+						VarSetValueStr(ctx, "$t次数", strconv.Itoa(times))
+						ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "其它:抽牌_轮数过多警告"))
 						return CmdExecuteResult{Matched: true, Solved: true}
 					}
 

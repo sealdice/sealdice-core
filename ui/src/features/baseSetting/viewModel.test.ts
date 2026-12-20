@@ -302,6 +302,7 @@ it('基础设置只提交实际变更的字段', () => {
     defaultCocRuleIndex: '0',
     maxCocCardGen: '5',
     maxExecuteTime: '12',
+    maxDeckDrawCount: '12',
     messageDelayRangeStart: 0,
     messageDelayRangeEnd: 0,
     quitInactiveThreshold: 0,

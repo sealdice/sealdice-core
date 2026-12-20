@@ -24,6 +24,7 @@ type DiceConfigInfo struct {
 	LogPageItemLimit    int64    `json:"logPageItemLimit"`
 	DefaultCocRuleIndex string   `json:"defaultCocRuleIndex"` // 默认coc index
 	MaxExecuteTime      string   `json:"maxExecuteTime"`      // 最大骰点次数
+	MaxDeckDrawCount    string   `json:"maxDeckDrawCount"`    // 牌堆调用次数上限
 	MaxCocCardGen       string   `json:"maxCocCardGen"`       // 最大coc制卡数
 	ServerAddress       string   `form:"serveAddress"        json:"serveAddress"`
 	TrayTooltip         string   `json:"trayTooltip"`
@@ -53,6 +54,11 @@ func DiceConfig(c echo.Context) error {
 
 	maxExec := strconv.FormatInt(myDice.Config.MaxExecuteTime, 10)
 
+	maxDeckDraw := myDice.Config.MaxDeckDrawCount
+	if maxDeckDraw <= 0 {
+		maxDeckDraw = dice.DefaultConfig.MaxDeckDrawCount
+	}
+
 	maxCard := strconv.FormatInt(myDice.Config.MaxCocCardGen, 10)
 
 	emailPasswordMasked := ""
@@ -81,6 +87,7 @@ func DiceConfig(c echo.Context) error {
 		TrayTooltip:         myDice.Parent.GetTrayTooltip(),
 		HelpDocEngineType:   myDice.Parent.HelpDocEngineType,
 		MaxExecuteTime:      maxExec,
+		MaxDeckDrawCount:    strconv.FormatInt(maxDeckDraw, 10),
 		MaxCocCardGen:       maxCard,
 	}
 	info.ExtDefaultSettings = extDefaultSettings
@@ -206,6 +213,18 @@ func DiceConfigSet(c echo.Context) error {
 			} /* else {
 				Should return some error?
 			} */
+		}
+	}
+
+	if val, ok := jsonMap["maxDeckDrawCount"]; ok {
+		valStr, ok := val.(string)
+		if ok {
+			valStr = strings.TrimSpace(valStr)
+			var valInt int64
+			valInt, err = strconv.ParseInt(valStr, 10, 64)
+			if err == nil && valInt > 0 {
+				config.MaxDeckDrawCount = valInt
+			}
 		}
 	}
 
