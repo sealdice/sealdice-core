@@ -314,8 +314,10 @@ func DiceFormatV1(ctx *MsgContext, s string) (string, error) { //nolint:revive
 	}
 	s = CompatibleReplace(ctx, s)
 
-	r, _, err := ctx.Dice._ExprTextV1(s, ctx)
-	return r, err
+	return formatInlineScriptRepeats(ctx, s, func(ctx *MsgContext, text string) (string, error) {
+		r, _, err := ctx.Dice._ExprTextV1(text, ctx)
+		return r, err
+	})
 }
 
 func DiceFormat(ctx *MsgContext, s string) string {
@@ -396,10 +398,11 @@ func (ctx *MsgContext) EvalFString(expr string, flags *ds.RollConfig) *VMResultV
 
 type VMResultV2m struct {
 	*ds.VMValue
-	vm        *ds.Context
-	legacy    *VMResult
-	cocPrefix string
-	errV2     error
+	vm           *ds.Context
+	legacy       *VMResult
+	cocPrefix    string
+	errV2        error
+	textOverride *string
 }
 
 func (r *VMResultV2m) GetAsmText() string {
@@ -445,6 +448,9 @@ func (r *VMResultV2m) GetVersion() int64 {
 }
 
 func (r *VMResultV2m) ToString() string {
+	if r.textOverride != nil {
+		return *r.textOverride
+	}
 	if r.legacy != nil {
 		return r.legacy.ToString()
 	}
@@ -455,6 +461,10 @@ func (r *VMResultV2m) ToString() string {
 //
 // Deprecated: 不建议用，纯兼容旧版
 func DiceExprEvalBase(ctx *MsgContext, s string, flags RollExtraFlags) (*VMResultV2m, string, error) {
+	return diceExprEvalBase(ctx, s, flags, true)
+}
+
+func diceExprEvalBase(ctx *MsgContext, s string, flags RollExtraFlags, allowInlineScriptRepeats bool) (*VMResultV2m, string, error) {
 	ctx.CreateVmIfNotExists()
 	vm := ctx.vm
 	vm.Ret = nil
@@ -484,12 +494,21 @@ func DiceExprEvalBase(ctx *MsgContext, s string, flags RollExtraFlags) (*VMResul
 
 	s = CompatibleReplace(ctx, s)
 
+	// 文本模板由 DiceExprTextBase 用隐藏引号包裹。只在这一入口识别 N#{脚本}，
+	// 避免把普通骰点表达式里的 # 当作文本模板重复语法。
+	if allowInlineScriptRepeats && len(s) >= 2 && s[0] == '\x1e' && s[len(s)-1] == '\x1e' {
+		text := s[1 : len(s)-1]
+		if hasInlineScriptRepeat(text) {
+			return diceExprTextBaseRepeats(ctx, text, flags)
+		}
+	}
+
 	if flags.V1Only {
 		val, detail, err := ctx.Dice._ExprEvalBaseV1(s, ctx, flags)
 		if err != nil {
 			return nil, detail, err
 		}
-		return &VMResultV2m{val.ConvertToV2(), ctx.vm, val, cocFlagVarPrefix, nil}, detail, nil
+		return &VMResultV2m{VMValue: val.ConvertToV2(), vm: ctx.vm, legacy: val, cocPrefix: cocFlagVarPrefix}, detail, nil
 	}
 
 	err := ctx.vm.Run(s)
@@ -525,9 +544,9 @@ func DiceExprEvalBase(ctx *MsgContext, s string, flags RollExtraFlags) (*VMResul
 			errV2, flags.V1Only, flags.V2Only, exprLog,
 		)
 
-		return &VMResultV2m{val.ConvertToV2(), ctx.vm, val, cocFlagVarPrefix, errV2}, detail, err
+		return &VMResultV2m{VMValue: val.ConvertToV2(), vm: ctx.vm, legacy: val, cocPrefix: cocFlagVarPrefix, errV2: errV2}, detail, err
 	}
-	return &VMResultV2m{ret, ctx.vm, nil, cocFlagVarPrefix, nil}, ctx.vm.GetDetailText(), nil
+	return &VMResultV2m{VMValue: ret, vm: ctx.vm, cocPrefix: cocFlagVarPrefix}, ctx.vm.GetDetailText(), nil
 }
 
 // DiceExprTextBase
@@ -843,8 +862,11 @@ func DiceFormatV2(ctx *MsgContext, s string) (string, error) { //nolint:revive
 
 	s = CompatibleReplace(ctx, s)
 
+	return formatInlineScriptRepeats(ctx, s, formatDiceV2Chunk)
+}
+
+func formatDiceV2Chunk(ctx *MsgContext, s string) (string, error) {
 	// 隐藏的内置字符串符号 \x1e
-	// err := ctx.vm.Run("\x1e" + s + "\x1e")
 	v, err := ctx.vm.RunExpr("\x1e"+s+"\x1e", true)
 	if err != nil || v == nil {
 		// fmt.Println("脚本执行出错V2f: ", s, "->", err)
