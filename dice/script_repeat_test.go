@@ -144,9 +144,9 @@ func TestInlineScriptRepeatLimitAndError(t *testing.T) {
 				t.Fatalf("three executions = %q, %v; want %q, nil", got, err, "222")
 			}
 			for _, input := range []string{`4#{1+1}`, `999999999999999999999999#{1+1}`} {
-				gotOverLimit, err := engine.fn(ctx, input)
-				if err != nil || gotOverLimit != inlineScriptRepeatTooManyError {
-					t.Fatalf("over-limit %q = %q, %v; want marker, nil", input, gotOverLimit, err)
+				gotOverLimit, overLimitErr := engine.fn(ctx, input)
+				if overLimitErr != nil || gotOverLimit != inlineScriptRepeatTooManyError {
+					t.Fatalf("over-limit %q = %q, %v; want marker, nil", input, gotOverLimit, overLimitErr)
 				}
 			}
 
