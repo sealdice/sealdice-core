@@ -917,13 +917,14 @@ type MsgContext struct {
 	UITestRole          string
 	UITestGroupAccess   string
 
-	splitKeyMu  sync.RWMutex
-	splitKey    string
-	vm          *ds.Context
-	_v1Rand     ds.DiceSource
-	diceRandSrc ds.DiceSource
-	chooserRand *randv2.Rand
-	chooserSrc  ds.DiceSource
+	splitKeyMu    sync.RWMutex
+	splitKey      string
+	vm            *ds.Context
+	isolatedAttrs *AttrsManager
+	_v1Rand       ds.DiceSource
+	diceRandSrc   ds.DiceSource
+	chooserRand   *randv2.Rand
+	chooserSrc    ds.DiceSource
 }
 
 // fillPrivilege 填写MsgContext中的权限字段, 并返回填写的权限等级
@@ -2948,6 +2949,7 @@ func (ctx *MsgContext) ShallowCopy() *MsgContext {
 		SpamCheckedPerson:   ctx.SpamCheckedPerson,
 		UITestReplySplitLen: ctx.UITestReplySplitLen,
 		vm:                  ctx.vm,
+		isolatedAttrs:       ctx.isolatedAttrs,
 		_v1Rand:             ctx._v1Rand,
 		diceRandSrc:         ctx.diceRandSrc,
 		chooserRand:         ctx.chooserRand,

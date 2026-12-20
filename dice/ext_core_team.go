@@ -175,7 +175,7 @@ var cmdTeam = &CmdItemInfo{
 				break
 			}
 			attributeName := currentGameSystem.GetAlias(subcommand)
-			attributeManager := context.Dice.AttrsManager
+			attributeManager := context.attrsManager()
 			defaultAttributeValue := currentGameSystem.GetDefaultValueEx(context, attributeName)
 
 			containers := make([]attributeContainer, 0, len(playerGroup))

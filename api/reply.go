@@ -310,7 +310,7 @@ func customReplyDebugModeGet(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, map[string]interface{}{
-		"value": myDice.Config.ReplyDebugMode,
+		"value": myDice.ConfigSnapshot().ReplyDebugMode,
 	})
 }
 
@@ -327,9 +327,9 @@ func customReplyDebugModeSet(c echo.Context) error {
 		return c.String(430, err.Error())
 	}
 
-	myDice.Config.ReplyDebugMode = v.Value
+	myDice.UpdateConfig(func(config *dice.Config) { config.ReplyDebugMode = v.Value })
 	myDice.MarkModified()
 	return c.JSON(http.StatusOK, map[string]interface{}{
-		"value": myDice.Config.ReplyDebugMode,
+		"value": myDice.ConfigSnapshot().ReplyDebugMode,
 	})
 }

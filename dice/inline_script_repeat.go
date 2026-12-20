@@ -1,14 +1,28 @@
 package dice
 
 import (
-	"fmt"
+	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	ds "github.com/sealdice/dicescript"
 )
 
 const inlineScriptRepeatTooManyError = "<%脚本错误-次数超过上限%>"
+
+const (
+	inlineScriptRepeatMaxDuration   = 5 * time.Second
+	inlineScriptRepeatMaxOutput     = 4 << 20
+	inlineScriptRepeatMaxConcurrent = 32
+)
+
+var (
+	inlineScriptRepeatSlots        = make(chan struct{}, inlineScriptRepeatMaxConcurrent)
+	errInlineScriptRepeatBusy      = errors.New("<%脚本错误-重复执行任务过多，请稍后重试%>")
+	errInlineScriptRepeatTimeout   = errors.New("<%脚本错误-重复执行超时%>")
+	errInlineScriptRepeatOutputMax = errors.New("<%脚本错误-重复输出超过上限%>")
+)
 
 type inlineScriptEvaluator func(ctx *MsgContext, text string) (string, error)
 
@@ -52,12 +66,13 @@ func formatInlineScriptRepeats(ctx *MsgContext, s string, eval inlineScriptEvalu
 		evalBody := func(ctx *MsgContext, body string) (string, error) {
 			return eval(ctx, "{"+body+"}")
 		}
+		budget := newInlineScriptRepeatBudget(time.Now, inlineScriptRepeatMaxDuration, inlineScriptRepeatMaxOutput)
 		var got string
 		var err error
 		if part.independent {
-			got, err = repeatInlineScriptIndependently(ctx, part.body, times, evalBody)
+			got, err = repeatInlineScriptIndependently(ctx, part.body, times, evalBody, budget)
 		} else {
-			got, err = repeatInlineScriptContinuously(ctx, part.body, times, evalBody)
+			got, err = repeatInlineScriptContinuously(ctx, part.body, times, evalBody, budget)
 		}
 		out.WriteString(got)
 		if err != nil {
@@ -118,12 +133,62 @@ func parseInlineScriptRepeatTimes(raw string) (uint64, bool) {
 	return times, true
 }
 
+// inlineScriptRepeatBudget 为一次重复脚本调用限制总时长和累计输出大小。
+type inlineScriptRepeatBudget struct {
+	now       func() time.Time
+	deadline  time.Time
+	remaining int
+}
+
+func newInlineScriptRepeatBudget(now func() time.Time, maxDuration time.Duration, maxOutput int) *inlineScriptRepeatBudget {
+	if now == nil {
+		now = time.Now
+	}
+	return &inlineScriptRepeatBudget{
+		now:       now,
+		deadline:  now().Add(maxDuration),
+		remaining: maxOutput,
+	}
+}
+
+func (b *inlineScriptRepeatBudget) checkTimeout() error {
+	if !b.now().Before(b.deadline) {
+		return errInlineScriptRepeatTimeout
+	}
+	return nil
+}
+
+func (b *inlineScriptRepeatBudget) write(out *strings.Builder, text string) error {
+	if len(text) > b.remaining {
+		return errInlineScriptRepeatOutputMax
+	}
+	out.WriteString(text)
+	b.remaining -= len(text)
+	return nil
+}
+
+func acquireInlineScriptRepeatSlot() (func(), error) {
+	select {
+	case inlineScriptRepeatSlots <- struct{}{}:
+		return func() { <-inlineScriptRepeatSlots }, nil
+	default:
+		return nil, errInlineScriptRepeatBusy
+	}
+}
+
 func repeatInlineScriptContinuously(
 	ctx *MsgContext,
 	body string,
 	times uint64,
 	eval inlineScriptEvaluator,
+	budget *inlineScriptRepeatBudget,
 ) (string, error) {
+	release, err := acquireInlineScriptRepeatSlot()
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
 	var out strings.Builder
 	if vm := ctx.vm; vm != nil {
 		savedOpCount := vm.NumOpCount
@@ -132,13 +197,21 @@ func repeatInlineScriptContinuously(
 		defer func() { vm.NumOpCount = savedOpCount }()
 	}
 	for range times {
+		if err := budget.checkTimeout(); err != nil {
+			return out.String(), err
+		}
 		if ctx.vm != nil {
 			ctx.vm.NumOpCount = 0
 		}
 		got, err := eval(ctx, body)
-		out.WriteString(got)
+		if writeErr := budget.write(&out, got); writeErr != nil {
+			return out.String(), writeErr
+		}
 		if err != nil {
 			return out.String(), err
+		}
+		if timeoutErr := budget.checkTimeout(); timeoutErr != nil {
+			return out.String(), timeoutErr
 		}
 	}
 	return out.String(), nil
@@ -149,61 +222,40 @@ func repeatInlineScriptIndependently(
 	body string,
 	times uint64,
 	eval inlineScriptEvaluator,
+	budget *inlineScriptRepeatBudget,
 ) (string, error) {
-	savedVM := ctx.vm
-	var baselineAttrs *ds.ValueMap
-	if savedVM != nil {
-		baselineAttrs = cloneScriptValueMap(savedVM.Attrs)
+	release, err := acquireInlineScriptRepeatSlot()
+	if err != nil {
+		return "", err
 	}
+	defer release()
 
-	var originalTemp *ds.ValueMap
-	var baselineTemp *ds.ValueMap
-	if ctx.Player != nil {
-		originalTemp = ctx.Player.ValueMapTemp
-		if originalTemp != nil {
-			baselineTemp = cloneScriptValueMap(originalTemp)
-		}
-	}
-	attrSnapshots := snapshotInlineScriptAttrs(ctx)
-
-	defer func() {
-		ctx.vm = savedVM
-		if ctx.Player != nil {
-			ctx.Player.ValueMapTemp = originalTemp
-		}
-		restoreInlineScriptAttrs(attrSnapshots)
-	}()
-
-	// 独立执行之间需要重置的是变量状态，不是虚拟机本身。整个重复过程只创建
-	// 一个工作 VM，每轮复用它的变量表；避免按执行次数分配整套 VM、解析器和字节码。
-	ctx.vm = nil
-	ctx.CreateVmIfNotExists()
-	workerVM := ctx.vm
-	if savedVM != nil {
-		workerVM.Config = savedVM.Config
-		workerVM.RandSrc = savedVM.RandSrc
-	} else {
-		// 没有外层 VM 时，CreateVmIfNotExists 创建的初始上下文就是每一轮的基线。
-		baselineAttrs = cloneScriptValueMap(workerVM.Attrs)
-	}
+	// 每一轮都在私有消息上下文中执行。工作 VM、角色卡副本和临时变量表均不
+	// 与原上下文共享，因此脚本对数组、字典或持久化变量的写入不会外泄。
+	worker, baselineAttrs, baselineTemp := newInlineScriptIsolatedContext(ctx)
+	workerVM := worker.vm
 
 	var workingTemp *ds.ValueMap
-	if ctx.Player != nil && baselineTemp != nil {
+	if worker.Player != nil && baselineTemp != nil {
 		workingTemp = &ds.ValueMap{}
 	}
 
 	var out strings.Builder
 	for range times {
-		if ctx.Player != nil {
+		if err := budget.checkTimeout(); err != nil {
+			return out.String(), err
+		}
+		if worker.Player != nil {
 			if baselineTemp == nil {
-				ctx.Player.ValueMapTemp = nil
+				worker.Player.ValueMapTemp = nil
 			} else {
 				resetScriptValueMap(workingTemp, baselineTemp)
-				ctx.Player.ValueMapTemp = workingTemp
+				worker.Player.ValueMapTemp = workingTemp
 			}
 		}
 
 		// 复用工作 VM，但每轮恢复模板外层传入的局部变量和 VM 的单次执行状态。
+		resetInlineScriptIsolatedAttrs(worker)
 		resetScriptValueMap(workerVM.Attrs, baselineAttrs)
 		workerVM.NumOpCount = 0
 		workerVM.IsComputedLoaded = false
@@ -212,38 +264,27 @@ func repeatInlineScriptIndependently(
 		workerVM.DetailSpans = nil
 		clear(workerVM.CustomFlag)
 
-		got, err := eval(ctx, body)
-		out.WriteString(got)
-
-		// 只隔离脚本变量，不重置随机源；每次执行消耗的随机数仍会正常推进。
-		restoreInlineScriptAttrs(attrSnapshots)
+		got, err := eval(worker, body)
+		if writeErr := budget.write(&out, got); writeErr != nil {
+			return out.String(), writeErr
+		}
 		if err != nil {
 			return out.String(), err
+		}
+		if timeoutErr := budget.checkTimeout(); timeoutErr != nil {
+			return out.String(), timeoutErr
 		}
 	}
 	return out.String(), nil
 }
 
 func cloneScriptValueMap(src *ds.ValueMap) *ds.ValueMap {
-	dst := &ds.ValueMap{}
-	copyScriptValueMap(dst, src)
-	return dst
+	state := newInlineScriptCloneState()
+	return cloneInlineScriptValueMap(src, state)
 }
 
-func copyScriptValueMap(dst, src *ds.ValueMap) {
-	if src == nil {
-		return
-	}
-	src.Range(func(name string, value *ds.VMValue) bool {
-		if value != nil {
-			dst.Store(name, value.Clone())
-		}
-		return true
-	})
-}
-
-// resetScriptValueMap 将 dst 的键值恢复到只读基线。保留已有键，仅删除脚本
-// 新增的键，再写回基线中的值指针，这样逐轮清理不需要复制 VMValue 或重建表。
+// resetScriptValueMap 将 dst 的键值恢复到只读基线。每轮重新深拷贝可变值，
+// 避免脚本原地修改数组或字典后污染下一轮以及调用方的基线。
 func resetScriptValueMap(dst, baseline *ds.ValueMap) {
 	if dst == nil {
 		return
@@ -258,98 +299,105 @@ func resetScriptValueMap(dst, baseline *ds.ValueMap) {
 	for _, name := range extra {
 		dst.Delete(name)
 	}
+	state := newInlineScriptCloneState()
 	baseline.Range(func(name string, value *ds.VMValue) bool {
 		if value != nil {
-			dst.Store(name, value)
+			dst.Store(name, cloneInlineScriptValue(value, state))
 		}
 		return true
 	})
 }
 
-type inlineScriptAttrSnapshot struct {
-	item         *AttributesItem
-	values       map[string]*ds.VMValue
-	lastModified int64
-	lastUsed     int64
-	isSaved      bool
+type inlineScriptCloneState struct {
+	values   map[*ds.VMValue]*ds.VMValue
+	arrays   map[*ds.ArrayData]*ds.ArrayData
+	dicts    map[*ds.DictData]*ds.DictData
+	computed map[*ds.ComputedData]*ds.ComputedData
 }
 
-// snapshotInlineScriptAttrs 保存独立执行可能写入的角色、个人和群永久变量。
-// 每次执行后恢复，确保独立执行的赋值不会影响同组的下一次执行或其他消息。
-func snapshotInlineScriptAttrs(ctx *MsgContext) []inlineScriptAttrSnapshot {
-	if ctx.Dice == nil || ctx.Dice.AttrsManager == nil {
+func newInlineScriptCloneState() *inlineScriptCloneState {
+	return &inlineScriptCloneState{
+		values:   make(map[*ds.VMValue]*ds.VMValue),
+		arrays:   make(map[*ds.ArrayData]*ds.ArrayData),
+		dicts:    make(map[*ds.DictData]*ds.DictData),
+		computed: make(map[*ds.ComputedData]*ds.ComputedData),
+	}
+}
+
+// cloneInlineScriptValue 深拷贝脚本中的数组、字典与计算值。变量赋值可能产生
+// 不同的 VMValue 包装却共享同一个底层容器，因此还要按容器身份去重，才能保留
+// 同一轮内的别名关系。函数、原生对象等带宿主状态的值继续共享。
+func cloneInlineScriptValue(value *ds.VMValue, state *inlineScriptCloneState) *ds.VMValue {
+	if value == nil {
 		return nil
 	}
-	am := ctx.Dice.AttrsManager
-	seen := make(map[*AttributesItem]bool)
-	var result []inlineScriptAttrSnapshot
-	add := func(item *AttributesItem, err error) {
-		if err != nil || item == nil || seen[item] {
-			return
+	if copied, ok := state.values[value]; ok {
+		return copied
+	}
+	copied := &ds.VMValue{TypeId: value.TypeId, Value: value.Value}
+	state.values[value] = copied
+	switch data := value.Value.(type) {
+	case *ds.ArrayData:
+		if data == nil {
+			copied.Value = (*ds.ArrayData)(nil)
+			break
 		}
-		seen[item] = true
-		values := make(map[string]*ds.VMValue)
-		item.valueMap.Range(func(name string, value *ds.VMValue) bool {
-			if value != nil {
-				values[name] = value.Clone()
-			}
-			return true
-		})
-		result = append(result, inlineScriptAttrSnapshot{
-			item:         item,
-			values:       values,
-			lastModified: item.LastModifiedTime,
-			lastUsed:     item.LastUsedTime,
-			isSaved:      item.IsSaved,
-		})
-	}
-
-	addById := func(id string) {
-		if item, ok := am.m.Load(id); ok && item != nil {
-			add(item, nil)
-			return
+		if cloned, ok := state.arrays[data]; ok {
+			copied.Value = cloned
+			break
 		}
-		// 尚未缓存的数据需要访问数据库；没有数据库的轻量测试环境不主动创建空记录。
-		if am.db != nil {
-			add(am.LoadById(id))
+		array := &ds.ArrayData{List: make([]*ds.VMValue, len(data.List))}
+		state.arrays[data] = array
+		copied.Value = array
+		for i, item := range data.List {
+			array.List[i] = cloneInlineScriptValue(item, state)
 		}
-	}
-	if ctx.Player != nil && ctx.Group != nil {
-		if ctx.IsCompatibilityTest {
-			addById(fmt.Sprintf("%s-%s", ctx.Group.GroupID, am.UIDConvert(ctx.Player.UserID)))
-		} else if am.db != nil {
-			add(am.LoadByCtx(ctx))
+	case *ds.DictData:
+		if data == nil {
+			copied.Value = (*ds.DictData)(nil)
+			break
 		}
+		if cloned, ok := state.dicts[data]; ok {
+			copied.Value = cloned
+			break
+		}
+		dict := &ds.DictData{Dict: &ds.ValueMap{}}
+		state.dicts[data] = dict
+		copied.Value = dict
+		copyClonedInlineScriptValueMap(dict.Dict, data.Dict, state)
+	case *ds.ComputedData:
+		if data == nil {
+			copied.Value = (*ds.ComputedData)(nil)
+			break
+		}
+		if cloned, ok := state.computed[data]; ok {
+			copied.Value = cloned
+			break
+		}
+		computed := &ds.ComputedData{Expr: data.Expr, Attrs: &ds.ValueMap{}}
+		state.computed[data] = computed
+		copied.Value = computed
+		copyClonedInlineScriptValueMap(computed.Attrs, data.Attrs, state)
 	}
-	if ctx.Player != nil && ctx.Session != nil {
-		addById(ctx.Player.UserID)
-	}
-	if ctx.Group != nil {
-		addById(ctx.Group.GroupID)
-	}
-	return result
+	return copied
 }
 
-func restoreInlineScriptAttrs(snapshots []inlineScriptAttrSnapshot) {
-	for _, snapshot := range snapshots {
-		item := snapshot.item
-		var extra []string
-		item.valueMap.Range(func(name string, _ *ds.VMValue) bool {
-			if _, ok := snapshot.values[name]; !ok {
-				extra = append(extra, name)
-			}
-			return true
-		})
-		for _, name := range extra {
-			item.valueMap.Delete(name)
-		}
-		for name, value := range snapshot.values {
-			item.valueMap.Store(name, value)
-		}
-		item.LastModifiedTime = snapshot.lastModified
-		item.LastUsedTime = snapshot.lastUsed
-		item.IsSaved = snapshot.isSaved
+func copyClonedInlineScriptValueMap(dst, src *ds.ValueMap, state *inlineScriptCloneState) {
+	if src == nil {
+		return
 	}
+	src.Range(func(name string, value *ds.VMValue) bool {
+		if value != nil {
+			dst.Store(name, cloneInlineScriptValue(value, state))
+		}
+		return true
+	})
+}
+
+func cloneInlineScriptValueMap(src *ds.ValueMap, state *inlineScriptCloneState) *ds.ValueMap {
+	dst := &ds.ValueMap{}
+	copyClonedInlineScriptValueMap(dst, src, state)
+	return dst
 }
 
 func splitInlineScriptRepeats(s string) []inlineScriptPart {

@@ -505,7 +505,7 @@ func (e *RollExpression) Evaluate(_ *Dice, ctx *MsgContext) (*VMStack, string, e
 		wodState.threshold = &VMValue{TypeID: VMTypeInt64, Value: int64(8)} // 成功线，默认9
 		wodState.isGE = true
 
-		am := ctx.Dice.AttrsManager
+		am := ctx.attrsManager()
 		groupAttrs := lo.Must(am.LoadById(ctx.Group.GroupID))
 
 		if threshold, exists := groupAttrs.LoadX("wodThreshold"); exists {

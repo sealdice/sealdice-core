@@ -16,7 +16,7 @@ func dicePublicInfo(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"endpoints": myDice.ImSession.EndPoints,
-		"config":    myDice.Config.PublicDiceConfig})
+		"config":    myDice.ConfigSnapshot().PublicDiceConfig})
 }
 func dicePublicSet(c echo.Context) error {
 	if !doAuth(c) {
@@ -30,7 +30,7 @@ func dicePublicSet(c echo.Context) error {
 	if err != nil {
 		return Error(&c, err.Error(), Response{})
 	}
-	myDice.Config.PublicDiceConfig = v.Config
+	myDice.UpdateConfig(func(config *dice.Config) { config.PublicDiceConfig = v.Config })
 	for _, i := range myDice.ImSession.EndPoints {
 		i.IsPublic = false
 		for _, s := range v.Selected {

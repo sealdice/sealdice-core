@@ -644,6 +644,17 @@ func deckDraw(ctx *MsgContext, deckName string, shufflePool bool) (bool, string,
 	return false, "", nil
 }
 
+func deckCommandAvailable(commands DeckCommandListItems, deckName string) bool {
+	for _, item := range commands {
+		if item != nil && item.deck != nil && item.deck.Enable {
+			if _, ok := item.deck.Command[deckName]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func RegisterBuiltinExtDeck(d *Dice) {
 	helpDraw := "" +
 		".draw help // 显示本帮助\n" +
@@ -780,52 +791,8 @@ func RegisterBuiltinExtDeck(d *Dice) {
 					ReplyToSender(ctx, msg, "请给出要搜索的关键字")
 				}
 			} else {
-				exists, result, err := deckDraw(ctx, deckName, true)
-				if err != nil {
-					result = fmt.Sprintf("<%s>", err.Error())
-				}
 				VarSetValueStr(ctx, "$t牌组", deckName)
-
-				if exists {
-					results := []string{result}
-
-					// 多抽限额为5
-					var times int
-					if t := cmdArgs.GetArgN(2); t != "" {
-						times64, _ := strconv.ParseInt(t, 10, 64)
-						times = int(times64)
-					}
-					if cmdArgs.SpecialExecuteTimes > times {
-						times = cmdArgs.SpecialExecuteTimes
-					}
-
-					// 信任骰主设置的执行次数上限
-					// if times > 5 {
-					// 	times = 5
-					// }
-					maxDrawCount := ctx.Dice.Config.MaxDeckDrawCount
-					if maxDrawCount <= 0 {
-						maxDrawCount = DefaultConfig.MaxDeckDrawCount
-					}
-					if int64(times) > maxDrawCount {
-						VarSetValueStr(ctx, "$t次数", strconv.Itoa(times))
-						ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "其它:抽牌_轮数过多警告"))
-						return CmdExecuteResult{Matched: true, Solved: true}
-					}
-
-					for i := 1; i < times; i++ {
-						_, r2, errDraw := deckDraw(ctx, deckName, true)
-						if errDraw != nil {
-							r2 = fmt.Sprintf("<%s>", errDraw.Error())
-						}
-						results = append(results, r2)
-					}
-
-					sep := DiceFormatTmpl(ctx, "其它:抽牌_分隔符")
-					result = strings.Join(results, sep)
-					prefix := DiceFormatTmpl(ctx, "其它:抽牌_结果前缀")
-					ReplyToSender(ctx, msg, prefix+result)
-				} else {
+				replyNotFound := func() {
 					matches := fuzzy.FindFrom(deckName, commands)
 					right := len(matches)
 					if right > 10 {
@@ -845,6 +812,44 @@ func RegisterBuiltinExtDeck(d *Dice) {
 						ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "其它:抽牌_找不到牌组"))
 					}
 				}
+				if !deckCommandAvailable(commands, deckName) {
+					replyNotFound()
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
+
+				times := 1
+				if t := cmdArgs.GetArgN(2); t != "" {
+					times64, _ := strconv.ParseInt(t, 10, 64)
+					times = int(times64)
+				}
+				if cmdArgs.SpecialExecuteTimes > times {
+					times = cmdArgs.SpecialExecuteTimes
+				}
+				if times > 0 && int64(times) > ctx.Dice.GetMaxDeckDrawCount() {
+					VarSetValueStr(ctx, "$t次数", strconv.Itoa(times))
+					ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "其它:抽牌_轮数过多警告"))
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
+				if times <= 0 {
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
+
+				results := make([]string, 0, times)
+				for range times {
+					exists, result, err := deckDraw(ctx, deckName, true)
+					if !exists {
+						replyNotFound()
+						return CmdExecuteResult{Matched: true, Solved: true}
+					}
+					if err != nil {
+						result = fmt.Sprintf("<%s>", err.Error())
+					}
+					results = append(results, result)
+				}
+
+				sep := DiceFormatTmpl(ctx, "其它:抽牌_分隔符")
+				prefix := DiceFormatTmpl(ctx, "其它:抽牌_结果前缀")
+				ReplyToSender(ctx, msg, prefix+strings.Join(results, sep))
 			}
 			return CmdExecuteResult{Matched: true, Solved: true}
 		},

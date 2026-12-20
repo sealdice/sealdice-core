@@ -262,7 +262,9 @@ type Dice struct {
 
 	AttrsManager *AttrsManager `json:"-" yaml:"-"`
 
-	Config Config `json:"-" yaml:"-"`
+	configMu      sync.RWMutex
+	configVersion uint64
+	Config        Config `json:"-" yaml:"-"`
 
 	AdvancedConfig AdvancedConfig `json:"-" yaml:"-"`
 
@@ -296,6 +298,78 @@ var globalRandSource = randcore.NewGlobalOwner(logger.M())
 
 func (d *Dice) MarkModified() {
 	d.LastUpdatedTime = time.Now().Unix()
+}
+
+// GetMaxDeckDrawCount 返回牌堆调用次数上限；零值配置沿用默认上限。
+func (d *Dice) GetMaxDeckDrawCount() int64 {
+	d.configMu.RLock()
+	count := d.Config.MaxDeckDrawCount
+	d.configMu.RUnlock()
+	if count <= 0 {
+		return DefaultConfig.MaxDeckDrawCount
+	}
+	return count
+}
+
+// SetMaxDeckDrawCount 在配置写锁内更新牌堆调用次数上限。
+func (d *Dice) SetMaxDeckDrawCount(count int64) {
+	d.configMu.Lock()
+	d.Config.MaxDeckDrawCount = count
+	d.configVersion++
+	d.configMu.Unlock()
+}
+
+// SetDiceRandomGMEnabled 在配置写锁内记录国密源的启用状态。
+func (d *Dice) SetDiceRandomGMEnabled(enabled bool) {
+	d.configMu.Lock()
+	d.Config.DiceRandomGMEnabled = enabled
+	d.configVersion++
+	d.configMu.Unlock()
+}
+
+// IsDiceRandomGMEnabled 安全读取国密源启用状态。
+func (d *Dice) IsDiceRandomGMEnabled() bool {
+	d.configMu.RLock()
+	enabled := d.Config.DiceRandomGMEnabled
+	d.configMu.RUnlock()
+	return enabled
+}
+
+// ConfigSnapshot 返回配置副本，供 API 读取或准备整份配置更新。
+func (d *Dice) ConfigSnapshot() Config {
+	d.configMu.RLock()
+	defer d.configMu.RUnlock()
+	return d.Config
+}
+
+// UpdateConfig 在写锁内对副本应用小范围配置修改后原子发布。
+// update 内不要调用其他会获取 configMu 的方法。
+func (d *Dice) UpdateConfig(update func(config *Config)) {
+	d.configMu.Lock()
+	config := d.Config
+	update(&config)
+	d.Config = config
+	d.configVersion++
+	d.configMu.Unlock()
+}
+
+// ConfigSnapshotWithVersion 返回配置副本和用于乐观更新的版本号。
+func (d *Dice) ConfigSnapshotWithVersion() (Config, uint64) {
+	d.configMu.RLock()
+	defer d.configMu.RUnlock()
+	return d.Config, d.configVersion
+}
+
+// ReplaceConfigIfVersion 仅在快照之后没有其他配置写入时发布完整候选配置。
+func (d *Dice) ReplaceConfigIfVersion(config Config, version uint64) bool {
+	d.configMu.Lock()
+	defer d.configMu.Unlock()
+	if d.configVersion != version {
+		return false
+	}
+	d.Config = config
+	d.configVersion++
+	return true
 }
 
 func (d *Dice) CocExtraRulesAdd(ruleInfo *CocRuleInfo) bool {

@@ -38,7 +38,7 @@ func _VarSetValueV1(ctx *MsgContext, s string, v *VMValue) {
 
 func VarSetValue(ctx *MsgContext, s string, v *ds.VMValue) {
 	ctx.CreateVmIfNotExists()
-	am := ctx.Dice.AttrsManager
+	am := ctx.attrsManager()
 	name := GetValueNameByAlias(s, aliasMapForCtx(ctx))
 	vClone := v.Clone()
 
@@ -78,7 +78,7 @@ func VarSetValue(ctx *MsgContext, s string, v *ds.VMValue) {
 }
 
 func VarDelValue(ctx *MsgContext, s string) {
-	am := ctx.Dice.AttrsManager
+	am := ctx.attrsManager()
 	name := GetValueNameByAlias(s, aliasMapForCtx(ctx))
 
 	// 临时变量
@@ -135,7 +135,7 @@ func VarGetValueComputed(ctx *MsgContext, s string) (string, bool) {
 
 func VarGetValue(ctx *MsgContext, s string) (*ds.VMValue, bool) {
 	name := GetValueNameByAlias(s, aliasMapForCtx(ctx))
-	am := ctx.Dice.AttrsManager
+	am := ctx.attrsManager()
 
 	// 临时变量
 	if strings.HasPrefix(s, "$t") {

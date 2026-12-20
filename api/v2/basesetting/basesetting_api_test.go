@@ -3,12 +3,14 @@ package basesetting_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -123,6 +125,39 @@ func TestGetValueIncludesOfficialQQAndTrayTooltipFields(t *testing.T) {
 	}
 	if value, ok := got["diceRandomGMEnabled"].(bool); !ok || value {
 		t.Fatalf("diceRandomGMEnabled = %#v, want false", got["diceRandomGMEnabled"])
+	}
+}
+
+func TestSetValuePreservesConcurrentDeckLimitUpdate(t *testing.T) {
+	svc, testDice := newTestBaseSettingService(t)
+	for i := range 20 {
+		execLimit := int64(10 + i)
+		deckLimit := int64(700 + i)
+		execLimitText := strconv.FormatInt(execLimit, 10)
+		patch := BaseSettingPatch{MaxExecuteTime: &execLimitText}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			testDice.SetMaxDeckDrawCount(deckLimit)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := svc.SetValue(t.Context(), &BaseSettingUpdateReq{Body: patch}); err != nil {
+				t.Errorf("SetValue round %d: %v", i, err)
+			}
+		}()
+		close(start)
+		wg.Wait()
+		if got := testDice.GetMaxDeckDrawCount(); got != deckLimit {
+			t.Fatalf("round %d: MaxDeckDrawCount = %d, want %d", i, got, deckLimit)
+		}
+		if got := testDice.ConfigSnapshot().MaxExecuteTime; got != execLimit {
+			t.Fatalf("round %d: MaxExecuteTime = %d, want %d", i, got, execLimit)
+		}
 	}
 }
 

@@ -285,15 +285,16 @@ func (s *Service) Download(_ context.Context, req *FilenamePath) (*huma.StreamRe
 
 func (s *Service) GetDebugMode(_ context.Context, _ *request.Empty) (*response.ItemResponse[DebugModeResp], error) {
 	return response.NewItemResponse(DebugModeResp{
-		Value: s.dice.Config.ReplyDebugMode,
+		Value: s.dice.ConfigSnapshot().ReplyDebugMode,
 	}), nil
 }
 
 func (s *Service) SetDebugMode(_ context.Context, req *DebugModeReq) (*response.ItemResponse[DebugModeResp], error) {
-	s.dice.Config.ReplyDebugMode = req.Body.Value
+	value := req.Body.Value
+	s.dice.UpdateConfig(func(config *dice.Config) { config.ReplyDebugMode = value })
 	s.dice.MarkModified()
 	return response.NewItemResponse(DebugModeResp{
-		Value: s.dice.Config.ReplyDebugMode,
+		Value: value,
 	}), nil
 }
 

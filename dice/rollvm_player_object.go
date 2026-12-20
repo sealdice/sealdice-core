@@ -61,7 +61,7 @@ func loadActorAttrValue(ctx *MsgContext, canonicalName string) (*ds.VMValue, boo
 		return nil, false
 	}
 
-	attrs, err := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+	attrs, err := ctx.attrsManager().LoadByCtx(ctx)
 	if err == nil && attrs != nil {
 		if ctx.SystemTemplate != nil {
 			ctx.syncAttrsForTemplate(attrs, ctx.SystemTemplate.GameSystemTemplateV2)
@@ -78,7 +78,7 @@ func actorVisibleKeys(ctx *MsgContext) []string {
 	keys := map[string]struct{}{}
 
 	if ctx != nil && ctx.Dice != nil && ctx.Player != nil {
-		if attrs, err := ctx.Dice.AttrsManager.LoadByCtx(ctx); err == nil && attrs != nil {
+		if attrs, err := ctx.attrsManager().LoadByCtx(ctx); err == nil && attrs != nil {
 			if ctx.SystemTemplate != nil {
 				ctx.syncAttrsForTemplate(attrs, ctx.SystemTemplate.GameSystemTemplateV2)
 			}
@@ -230,7 +230,7 @@ func newActorNativeObject(ctx *MsgContext, objectName string) *ds.VMValue {
 				return
 			}
 			canonicalName := resolveActorAttrName(ctx, name)
-			attrs, err := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+			attrs, err := ctx.attrsManager().LoadByCtx(ctx)
 			if err != nil {
 				vm.Error = err
 				return
@@ -258,7 +258,7 @@ func newActorNativeObject(ctx *MsgContext, objectName string) *ds.VMValue {
 				return
 			}
 			canonicalName := resolveActorAttrName(ctx, key)
-			attrs, err := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+			attrs, err := ctx.attrsManager().LoadByCtx(ctx)
 			if err != nil {
 				vm.Error = err
 				return

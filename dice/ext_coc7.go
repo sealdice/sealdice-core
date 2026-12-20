@@ -869,7 +869,7 @@ func RegisterBuiltinExtCoc7(self *Dice) {
 					}
 					VarSetValueInt64(mctx, "$t数量", int64(1))
 
-					VarSetValueStr(mctx, "$t当前绑定角色", lo.Must(mctx.Dice.AttrsManager.LoadByCtx(mctx)).Name)
+					VarSetValueStr(mctx, "$t当前绑定角色", lo.Must(mctx.attrsManager().LoadByCtx(mctx)).Name)
 					if mctx.Player.AutoSetNameTemplate != "" {
 						_, _ = SetPlayerGroupCardByTemplate(mctx, mctx.Player.AutoSetNameTemplate)
 					}
@@ -949,7 +949,7 @@ func RegisterBuiltinExtCoc7(self *Dice) {
 				sep := DiceFormatTmpl(mctx, "COC:技能成长_批量_分隔符")
 				resultStr := strings.Join(checkResultStrs, sep)
 				VarSetValueStr(mctx, "$t总结果文本", resultStr)
-				VarSetValueStr(mctx, "$t当前绑定角色", lo.Must(mctx.Dice.AttrsManager.LoadByCtx(mctx)).Name)
+				VarSetValueStr(mctx, "$t当前绑定角色", lo.Must(mctx.attrsManager().LoadByCtx(mctx)).Name)
 				if mctx.Player.AutoSetNameTemplate != "" {
 					_, _ = SetPlayerGroupCardByTemplate(mctx, mctx.Player.AutoSetNameTemplate)
 				}

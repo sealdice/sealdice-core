@@ -28,7 +28,7 @@ func (ctx *MsgContext) GenDefaultRollVmConfig() *ds.RollConfig {
 	config.OpCountLimit = 30000
 	config.ParseExprLimit = 10000000 // kenichiLyon: 限制解析算力，防止递归过深，这里以建议值1000万设置。
 
-	am := ctx.Dice.AttrsManager
+	am := ctx.attrsManager()
 	config.HookValueStore = func(vm *ds.Context, name string, v *ds.VMValue) (overwrite *ds.VMValue, solved bool) {
 		// 临时变量
 		if strings.HasPrefix(name, "$t") {
@@ -593,7 +593,7 @@ func tryLoadByBuff(ctx *MsgContext, varname string, curVal *ds.VMValue, computed
 	buffName := "$buff_" + varname
 	replaced := false
 
-	am := ctx.Dice.AttrsManager
+	am := ctx.attrsManager()
 	if attrs, _ := am.LoadByCtx(ctx); attrs != nil {
 		buffVal := attrs.Load(buffName)
 		if buffVal != nil {
@@ -750,7 +750,7 @@ func (ctx *MsgContext) loadAttrValueByName(name string) *ds.VMValue {
 	}
 
 	if ctx.Dice != nil {
-		attrs := lo.Must(ctx.Dice.AttrsManager.LoadByCtx(ctx))
+		attrs := lo.Must(ctx.attrsManager().LoadByCtx(ctx))
 		if tmpl != nil {
 			ctx.syncAttrsForTemplate(attrs, tmpl.GameSystemTemplateV2)
 		}
@@ -773,7 +773,7 @@ func (ctx *MsgContext) loadAttrValueByName(name string) *ds.VMValue {
 	}
 
 	if ctx.Player != nil && ctx.Dice != nil {
-		playerAttrs := lo.Must(ctx.Dice.AttrsManager.LoadById(ctx.Player.UserID))
+		playerAttrs := lo.Must(ctx.attrsManager().LoadById(ctx.Player.UserID))
 		if v := playerAttrs.Load(resolved); v != nil {
 			return v
 		}
@@ -792,7 +792,7 @@ func (ctx *MsgContext) CreateVmIfNotExists() {
 
 	ctx.vm.Config = *ctx.GenDefaultRollVmConfig()
 
-	am := ctx.Dice.AttrsManager
+	am := ctx.attrsManager()
 	ctx.vm.GlobalValueLoadOverwriteFunc = func(name string, curVal *ds.VMValue) *ds.VMValue {
 		if curVal != nil {
 			return curVal

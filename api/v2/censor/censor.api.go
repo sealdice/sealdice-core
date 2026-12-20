@@ -77,7 +77,7 @@ func (s *Service) Restart(_ context.Context, _ *request.Empty) (*response.ItemRe
 		return response.NewItemResponse(s.buildStatusResp(true)), nil
 	}
 	s.dice.NewCensorManager()
-	s.dice.Config.EnableCensor = true
+	s.dice.UpdateConfig(func(config *dice.Config) { config.EnableCensor = true })
 	s.dice.MarkModified()
 	s.dm.Save()
 	return response.NewItemResponse(s.buildStatusResp(false)), nil
@@ -87,7 +87,7 @@ func (s *Service) Stop(_ context.Context, _ *request.Empty) (*response.ItemRespo
 	if s.dm.JustForTest {
 		return response.NewItemResponse(s.buildStatusResp(true)), nil
 	}
-	s.dice.Config.EnableCensor = false
+	s.dice.UpdateConfig(func(config *dice.Config) { config.EnableCensor = false })
 	s.dice.CensorManager = nil
 	s.dice.MarkModified()
 	s.dm.Save()
@@ -95,7 +95,7 @@ func (s *Service) Stop(_ context.Context, _ *request.Empty) (*response.ItemRespo
 }
 
 func (s *Service) GetConfig(_ context.Context, _ *request.Empty) (*response.ItemResponse[CensorConfigResp], error) {
-	config := s.dice.Config
+	config := s.dice.ConfigSnapshot()
 	return response.NewItemResponse(CensorConfigResp{
 		Mode:          int(config.CensorMode),
 		CaseSensitive: config.CensorCaseSensitive,
@@ -111,28 +111,35 @@ func (s *Service) GetConfig(_ context.Context, _ *request.Empty) (*response.Item
 }
 
 func (s *Service) SetConfig(_ context.Context, req *CensorConfigReq) (*response.ItemResponse[CensorConfigResp], error) {
-	if s.dice.Config.CensorThresholds == nil {
-		s.dice.Config.CensorThresholds = make(map[censorcore.Level]int)
-	}
-	if s.dice.Config.CensorHandlers == nil {
-		s.dice.Config.CensorHandlers = make(map[censorcore.Level]uint8)
-	}
-	if s.dice.Config.CensorScores == nil {
-		s.dice.Config.CensorScores = make(map[censorcore.Level]int)
-	}
 	body := req.Body
 	if _, err := regexp.Compile(body.FilterRegex); err != nil {
 		return nil, huma.Error400BadRequest("过滤字符正则不是合法的正则表达式")
 	}
-	s.dice.Config.CensorMode = dice.CensorMode(body.Mode)
-	s.dice.Config.CensorCaseSensitive = body.CaseSensitive
-	s.dice.Config.CensorMatchPinyin = body.MatchPinyin
-	s.dice.Config.CensorFilterRegexStr = body.FilterRegex
-
-	applyLevelConfig(&s.dice.Config, censorcore.Notice, body.LevelConfig.Notice)
-	applyLevelConfig(&s.dice.Config, censorcore.Caution, body.LevelConfig.Caution)
-	applyLevelConfig(&s.dice.Config, censorcore.Warning, body.LevelConfig.Warning)
-	applyLevelConfig(&s.dice.Config, censorcore.Danger, body.LevelConfig.Danger)
+	s.dice.UpdateConfig(func(config *dice.Config) {
+		thresholds := make(map[censorcore.Level]int, len(config.CensorThresholds)+4)
+		for level, value := range config.CensorThresholds {
+			thresholds[level] = value
+		}
+		handlers := make(map[censorcore.Level]uint8, len(config.CensorHandlers)+4)
+		for level, value := range config.CensorHandlers {
+			handlers[level] = value
+		}
+		scores := make(map[censorcore.Level]int, len(config.CensorScores)+4)
+		for level, value := range config.CensorScores {
+			scores[level] = value
+		}
+		config.CensorThresholds = thresholds
+		config.CensorHandlers = handlers
+		config.CensorScores = scores
+		config.CensorMode = dice.CensorMode(body.Mode)
+		config.CensorCaseSensitive = body.CaseSensitive
+		config.CensorMatchPinyin = body.MatchPinyin
+		config.CensorFilterRegexStr = body.FilterRegex
+		applyLevelConfig(config, censorcore.Notice, body.LevelConfig.Notice)
+		applyLevelConfig(config, censorcore.Caution, body.LevelConfig.Caution)
+		applyLevelConfig(config, censorcore.Warning, body.LevelConfig.Warning)
+		applyLevelConfig(config, censorcore.Danger, body.LevelConfig.Danger)
+	})
 
 	s.dice.MarkModified()
 	s.dm.Save()
@@ -307,14 +314,14 @@ func (s *Service) buildStatusResp(testMode bool) CensorStatusResp {
 		isLoading = s.dice.CensorManager.IsLoading
 	}
 	return CensorStatusResp{
-		Enable:    s.dice.Config.EnableCensor,
+		Enable:    s.dice.ConfigSnapshot().EnableCensor,
 		IsLoading: isLoading,
 		TestMode:  testMode,
 	}
 }
 
 func (s *Service) checkReady() error {
-	if !s.dice.Config.EnableCensor {
+	if !s.dice.ConfigSnapshot().EnableCensor {
 		return huma.Error400BadRequest("未启用拦截引擎")
 	}
 	if s.dice.CensorManager == nil {

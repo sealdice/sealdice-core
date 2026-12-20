@@ -44,7 +44,7 @@ func cmdStGetPickItemAndLimit(tmpl *GameSystemTemplate, cmdArgs *CmdArgs) (pickI
 }
 
 func cmdStSortNamesByTmpl(mctx *MsgContext, tmpl *GameSystemTemplate, pickItems map[string]int, _ int64, isExport bool) (topNum int, items []string) {
-	attrs, _ := mctx.Dice.AttrsManager.LoadByCtx(mctx)
+	attrs, _ := mctx.attrsManager().LoadByCtx(mctx)
 	// 或者有pickItems，或者当前的变量数量大于0
 	if len(pickItems) > 0 || attrs.Len() > 0 {
 		// 按照配置文件排序
@@ -452,14 +452,17 @@ func cmdStCharFormat1(mctx *MsgContext, tmpl *GameSystemTemplate, vars *ds.Value
 }
 
 func cmdStCharFormat(mctx *MsgContext, tmpl *GameSystemTemplate) {
-	attrs := lo.Must(mctx.Dice.AttrsManager.LoadByCtx(mctx))
+	attrs := lo.Must(mctx.attrsManager().LoadByCtx(mctx))
 
 	if tmpl != nil {
 		cmdStCharFormat1(mctx, tmpl, attrs.valueMap) // 这里不标记值改动，因为SetSheetType会做
-		err := mctx.Dice.AttrsManager.CheckAndFreeUnused()
-		if err != nil {
-			logger.M().Errorf("check and free unused attrs error: %v", err)
-			return
+		// 私有属性视图没有完整数据库生命周期，不能触发全局清理。
+		if mctx.isolatedAttrs == nil {
+			err := mctx.Dice.AttrsManager.CheckAndFreeUnused()
+			if err != nil {
+				logger.M().Errorf("check and free unused attrs error: %v", err)
+				return
+			}
 		}
 	}
 
@@ -508,7 +511,7 @@ func getCmdStBase(soi CmdStOverrideInfo) *CmdItemInfo {
 			val := cmdArgs.GetArgN(1)
 			mctx := GetCtxProxyFirst(ctx, cmdArgs)
 
-			attrs := lo.Must(dice.AttrsManager.LoadByCtx(mctx))
+			attrs := lo.Must(mctx.attrsManager().LoadByCtx(mctx))
 			cardType := ReadCardType(mctx)
 
 			tmpl := ctx.Group.GetCharTemplate(dice)
@@ -767,7 +770,7 @@ func getCmdStBase(soi CmdStOverrideInfo) *CmdItemInfo {
 
 					var textItems []string
 					var appendedText []string
-					chName := lo.Must(mctx.Dice.AttrsManager.LoadByCtx(mctx)).Name
+					chName := lo.Must(mctx.attrsManager().LoadByCtx(mctx)).Name
 					for _, i := range toModItems {
 						cmdStValueMod(mctx, tmpl, attrs, commandInfo, i, cmdArgs, &soi)
 						VarSetValueStr(mctx, "$t当前绑定角色", chName)

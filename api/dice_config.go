@@ -41,42 +41,40 @@ func DiceConfig(c echo.Context) error {
 		password = "------"
 	}
 
-	limit := myDice.Config.UILogLimit
+	config := myDice.ConfigSnapshot()
+	limit := config.UILogLimit
 	if limit == 0 {
 		limit = 100
 	}
 	myDice.UnlockCodeUpdate(false)
 
-	cocRule := strconv.FormatInt(myDice.Config.DefaultCocRuleIndex, 10)
-	if myDice.Config.DefaultCocRuleIndex == 11 {
+	cocRule := strconv.FormatInt(config.DefaultCocRuleIndex, 10)
+	if config.DefaultCocRuleIndex == 11 {
 		cocRule = "dg"
 	}
 
-	maxExec := strconv.FormatInt(myDice.Config.MaxExecuteTime, 10)
+	maxExec := strconv.FormatInt(config.MaxExecuteTime, 10)
 
-	maxDeckDraw := myDice.Config.MaxDeckDrawCount
-	if maxDeckDraw <= 0 {
-		maxDeckDraw = dice.DefaultConfig.MaxDeckDrawCount
-	}
+	maxDeckDraw := myDice.GetMaxDeckDrawCount()
 
-	maxCard := strconv.FormatInt(myDice.Config.MaxCocCardGen, 10)
+	maxCard := strconv.FormatInt(config.MaxCocCardGen, 10)
 
 	emailPasswordMasked := ""
-	if myDice.Config.MailPassword != "" {
+	if config.MailPassword != "" {
 		emailPasswordMasked = "******"
 	}
 
 	// 过滤掉未加载的: 包括关闭的和已经删除的
 	// TODO(Xiangze Li): 如果前端能支持区分显示未加载插件的配置(.loaded字段), 这里就的过滤就可以去掉
-	extDefaultSettings := make([]*dice.ExtDefaultSettingItem, 0, len(myDice.Config.ExtDefaultSettings))
-	for _, i := range myDice.Config.ExtDefaultSettings {
+	extDefaultSettings := make([]*dice.ExtDefaultSettingItem, 0, len(config.ExtDefaultSettings))
+	for _, i := range config.ExtDefaultSettings {
 		if i.Loaded {
 			extDefaultSettings = append(extDefaultSettings, i)
 		}
 	}
 
 	info := DiceConfigInfo{
-		Config: myDice.Config,
+		Config: config,
 
 		CommandPrefix:       myDice.CommandPrefix,
 		DiceMasters:         myDice.DiceMasters,
@@ -123,8 +121,11 @@ func DiceConfigSet(c echo.Context) error {
 		return c.JSON(http.StatusOK, nil)
 	}
 
+	// 在副本上应用全部修改，最后用版本比较一次发布，避免与 V2 设置或
+	// 运行期牌堆上限更新互相覆盖。
+	config, configVersion := myDice.ConfigSnapshotWithVersion()
 	if val, ok := jsonMap["diceRandomMode"]; ok {
-		if v, ok := val.(string); ok && strings.EqualFold(strings.TrimSpace(v), string(dice.DiceRandomModeGM)) && !myDice.Config.DiceRandomGMEnabled {
+		if v, ok := val.(string); ok && strings.EqualFold(strings.TrimSpace(v), string(dice.DiceRandomModeGM)) && !config.DiceRandomGMEnabled {
 			return c.JSON(http.StatusBadRequest, Response{
 				"result": false,
 				"err":    "国密源默认禁用。请先在基本设置中确认启用国密源，或使用 .randalgo set gm 完成二次确认。",
@@ -174,7 +175,6 @@ func DiceConfigSet(c echo.Context) error {
 		myDice.DiceMasters = masters
 	}
 
-	config := &myDice.Config
 	if val, ok := jsonMap["noticeIds"]; ok {
 		rawTargets := stringConvert(val)
 		config.NoticeIDs = make([]string, 0, len(rawTargets))
@@ -357,10 +357,6 @@ func DiceConfigSet(c echo.Context) error {
 		config.AliveNoticeValue = val.(string)
 		aliveNoticeMod = true
 	}
-	if aliveNoticeMod {
-		myDice.ApplyAliveNotice()
-	}
-
 	if val, ok := jsonMap["UILogLimit"]; ok {
 		val, err := strconv.ParseInt(val.(string), 10, 64)
 		if err == nil {
@@ -408,6 +404,7 @@ func DiceConfigSet(c echo.Context) error {
 		}
 	}
 
+	extDefaultSettingsModified := false
 	if val, ok := jsonMap["extDefaultSettings"]; ok {
 		data, err := json.Marshal(val)
 		if err == nil {
@@ -415,7 +412,7 @@ func DiceConfigSet(c echo.Context) error {
 			err := json.Unmarshal(data, &items)
 			if err == nil {
 				config.ExtDefaultSettings = items
-				myDice.ApplyExtDefaultSettings()
+				extDefaultSettingsModified = true
 			}
 		}
 	}
@@ -526,25 +523,22 @@ func DiceConfigSet(c echo.Context) error {
 		config.MailSMTP = val.(string)
 	}
 
+	quitInactiveModified := false
 	if val, ok := jsonMap["quitInactiveThreshold"]; ok {
-		set := false
 		switch v := val.(type) {
 		case string:
 			if vv, err := strconv.ParseFloat(v, 64); err == nil {
 				config.QuitInactiveThreshold = time.Duration(float64(24*time.Hour) * vv)
-				set = true
+				quitInactiveModified = true
 			}
 		case float64:
 			config.QuitInactiveThreshold = time.Duration(float64(24*time.Hour) * v)
-			set = true
+			quitInactiveModified = true
 		case int64:
 			config.QuitInactiveThreshold = 24 * time.Hour * time.Duration(v)
-			set = true
+			quitInactiveModified = true
 		default:
 			// ignore
-		}
-		if set {
-			myDice.ResetQuitInactiveCron()
 		}
 	}
 
@@ -570,6 +564,21 @@ func DiceConfigSet(c echo.Context) error {
 		}
 	}
 
+	if !myDice.ReplaceConfigIfVersion(config, configVersion) {
+		return c.JSON(http.StatusConflict, Response{
+			"result": false,
+			"err":    "配置已被其他操作更新，请刷新后重试",
+		})
+	}
+	if aliveNoticeMod {
+		myDice.ApplyAliveNotice()
+	}
+	if extDefaultSettingsModified {
+		myDice.ApplyExtDefaultSettings()
+	}
+	if quitInactiveModified {
+		myDice.ResetQuitInactiveCron()
+	}
 	// 统一标记为修改
 	if randomModeModified {
 		if err := myDice.ActivateDiceRandomMode(); err != nil {
@@ -618,6 +627,7 @@ func vmVersionSet(c echo.Context) error {
 	}
 
 	var failTypes []string
+	config, configVersion := myDice.ConfigSnapshotWithVersion()
 	for _, data := range req {
 		if data.Type == "" || data.Value == "" {
 			failTypes = append(failTypes, data.Type)
@@ -625,16 +635,19 @@ func vmVersionSet(c echo.Context) error {
 		}
 		switch data.Type {
 		case dice.VMVersionReply:
-			(&myDice.Config).VMVersionForReply = data.Value
+			config.VMVersionForReply = data.Value
 		case dice.VMVersionDeck:
-			(&myDice.Config).VMVersionForDeck = data.Value
+			config.VMVersionForDeck = data.Value
 		case dice.VMVersionCustomText:
-			(&myDice.Config).VMVersionForCustomText = data.Value
+			config.VMVersionForCustomText = data.Value
 		case dice.VmVersionMsg:
-			(&myDice.Config).VMVersionForMsg = data.Value
+			config.VMVersionForMsg = data.Value
 		default:
 			failTypes = append(failTypes, data.Type)
 		}
+	}
+	if !myDice.ReplaceConfigIfVersion(config, configVersion) {
+		return Error(&c, "配置已被其他操作更新，请刷新后重试", Response{})
 	}
 	myDice.MarkModified()
 	myDice.Save(false)

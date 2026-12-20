@@ -260,7 +260,7 @@ func GetRandomFreePort() (int, error) {
 
 // SetCardType 这几个先不动，后面改名字或者移除
 func SetCardType(mctx *MsgContext, curType string) {
-	am := mctx.Dice.AttrsManager
+	am := mctx.attrsManager()
 	curAttrs := lo.Must(am.LoadByCtx(mctx))
 	curAttrs.SetSheetType(curType)
 	if tmpl, _ := mctx.Dice.GameSystemMap.Load(curType); tmpl != nil && strings.TrimSpace(tmpl.Version) != "" {
@@ -269,7 +269,7 @@ func SetCardType(mctx *MsgContext, curType string) {
 }
 
 func ReadCardType(mctx *MsgContext) string {
-	am := mctx.Dice.AttrsManager
+	am := mctx.attrsManager()
 	curAttrs := lo.Must(am.LoadByCtx(mctx))
 	return curAttrs.SheetType
 }
@@ -277,7 +277,7 @@ func ReadCardType(mctx *MsgContext) string {
 func ReadCardTypeEx(mctx *MsgContext, curType string) string {
 	var extra string
 
-	am := mctx.Dice.AttrsManager
+	am := mctx.attrsManager()
 	curAttrs := lo.Must(am.LoadByCtx(mctx))
 	cardType := curAttrs.SheetType
 

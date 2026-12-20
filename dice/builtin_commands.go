@@ -2398,7 +2398,7 @@ func (d *Dice) registerCoreCommands() {
 		Solve: func(ctx *MsgContext, msg *Message, cmdArgs *CmdArgs) (result CmdExecuteResult) {
 			cmdArgs.ChopPrefixToArgsWith("list", "lst", "load", "save", "del", "rm", "new", "tag", "untagAll", "rename")
 			val1 := cmdArgs.GetArgN(1)
-			am := d.AttrsManager
+			am := ctx.attrsManager()
 
 			defer func() {
 				if err, ok := recover().(error); ok {
@@ -2575,7 +2575,7 @@ func (d *Dice) registerCoreCommands() {
 				VarSetValueStr(ctx, "$t角色名", name)
 
 				charId := lo.Must(am.CharIdGetByName(ctx.Player.UserID, name))
-				attrsCur := lo.Must(d.AttrsManager.Load(ctx.Group.GroupID, ctx.Player.UserID))
+				attrsCur := lo.Must(am.Load(ctx.Group.GroupID, ctx.Player.UserID))
 
 				if attrsCur == nil {
 					ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "核心:角色管理_角色不存在"))

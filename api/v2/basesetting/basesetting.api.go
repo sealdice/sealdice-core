@@ -2,6 +2,7 @@ package basesetting
 
 import (
 	"context"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -26,6 +27,8 @@ const (
 	uiPasswordMasked   = "------"
 	mailPasswordMasked = "******"
 )
+
+var errConfigVersionConflict = errors.New("configuration changed")
 
 type Service struct {
 	mu   sync.RWMutex
@@ -123,29 +126,30 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 }
 
 func (s *Service) buildValue() BaseSettingValueResp {
+	config := s.dice.ConfigSnapshot()
 	password := ""
 	if s.dice.Parent.UIPasswordHash != "" {
 		password = uiPasswordMasked
 	}
 	s.dice.UnlockCodeUpdate(false)
 
-	cocRule := strconv.FormatInt(s.dice.Config.DefaultCocRuleIndex, 10)
-	if s.dice.Config.DefaultCocRuleIndex == 11 {
+	cocRule := strconv.FormatInt(config.DefaultCocRuleIndex, 10)
+	if config.DefaultCocRuleIndex == 11 {
 		cocRule = "dg"
 	}
-	maxExec := strconv.FormatInt(s.dice.Config.MaxExecuteTime, 10)
-	maxDeckDraw := s.dice.Config.MaxDeckDrawCount
+	maxExec := strconv.FormatInt(config.MaxExecuteTime, 10)
+	maxDeckDraw := config.MaxDeckDrawCount
 	if maxDeckDraw <= 0 {
 		maxDeckDraw = dice.DefaultConfig.MaxDeckDrawCount
 	}
-	maxCard := strconv.FormatInt(s.dice.Config.MaxCocCardGen, 10)
+	maxCard := strconv.FormatInt(config.MaxCocCardGen, 10)
 	emailPassword := ""
-	if s.dice.Config.MailPassword != "" {
+	if config.MailPassword != "" {
 		emailPassword = mailPasswordMasked
 	}
 
-	extDefaultSettings := make([]*BaseSettingExtDefaultSettingItem, 0, len(s.dice.Config.ExtDefaultSettings))
-	for _, item := range s.dice.Config.ExtDefaultSettings {
+	extDefaultSettings := make([]*BaseSettingExtDefaultSettingItem, 0, len(config.ExtDefaultSettings))
+	for _, item := range config.ExtDefaultSettings {
 		if item == nil || !item.Loaded {
 			continue
 		}
@@ -160,52 +164,52 @@ func (s *Service) buildValue() BaseSettingValueResp {
 	return BaseSettingValueResp{
 		CommandPrefix:            append([]string{}, s.dice.CommandPrefix...),
 		DiceMasters:              append([]string{}, s.dice.DiceMasters...),
-		NoticeIds:                append([]string{}, s.dice.Config.NoticeIDs...),
+		NoticeIds:                append([]string{}, config.NoticeIDs...),
 		MasterUnlockCode:         s.dice.MasterUnlockCode,
 		UIPassword:               password,
-		MailEnable:               s.dice.Config.MailEnable,
-		MailFrom:                 s.dice.Config.MailFrom,
+		MailEnable:               config.MailEnable,
+		MailFrom:                 config.MailFrom,
 		MailPassword:             emailPassword,
-		MailSmtp:                 s.dice.Config.MailSMTP,
-		TrustOnlyMode:            s.dice.Config.TrustOnlyMode,
-		BotExtFreeSwitch:         s.dice.Config.BotExtFreeSwitch,
-		QQEnablePoke:             s.dice.Config.QQEnablePoke,
-		OfficialQQFileSendBase64: s.dice.Config.OfficialQQFileSendBase64,
-		OfficialQQUseMarkdown:    s.dice.Config.OfficialQQUseMarkdown,
-		OfficialQQUseNameCard:    s.dice.Config.OfficialQQUseNameCard && s.dice.Config.OfficialQQUseMarkdown,
-		OfficialQQNameCardTmpl:   s.dice.Config.OfficialQQNameCardTmpl,
-		TextCmdTrustOnly:         s.dice.Config.TextCmdTrustOnly,
-		IgnoreUnaddressedBotCmd:  s.dice.Config.IgnoreUnaddressedBotCmd,
-		AliveNoticeEnable:        s.dice.Config.AliveNoticeEnable,
-		AliveNoticeValue:         s.dice.Config.AliveNoticeValue,
-		LogSizeNoticeEnable:      s.dice.Config.LogSizeNoticeEnable,
-		LogSizeNoticeCount:       s.dice.Config.LogSizeNoticeCount,
-		PlayerNameWrapEnable:     s.dice.Config.PlayerNameWrapEnable,
-		DiceRandomMode:           string(dice.NormalizeDiceRandomMode(s.dice.Config.DiceRandomMode)),
-		DiceRandomGMEnabled:      s.dice.Config.DiceRandomGMEnabled,
-		OnlyLogCommandInGroup:    s.dice.Config.OnlyLogCommandInGroup,
-		OnlyLogCommandInPrivate:  s.dice.Config.OnlyLogCommandInPrivate,
-		RateLimitEnabled:         s.dice.Config.RateLimitEnabled,
-		PersonalReplenishRate:    s.dice.Config.PersonalReplenishRateStr,
-		PersonalBurst:            s.dice.Config.PersonalBurst,
-		GroupReplenishRate:       s.dice.Config.GroupReplenishRateStr,
-		GroupBurst:               s.dice.Config.GroupBurst,
+		MailSmtp:                 config.MailSMTP,
+		TrustOnlyMode:            config.TrustOnlyMode,
+		BotExtFreeSwitch:         config.BotExtFreeSwitch,
+		QQEnablePoke:             config.QQEnablePoke,
+		OfficialQQFileSendBase64: config.OfficialQQFileSendBase64,
+		OfficialQQUseMarkdown:    config.OfficialQQUseMarkdown,
+		OfficialQQUseNameCard:    config.OfficialQQUseNameCard && config.OfficialQQUseMarkdown,
+		OfficialQQNameCardTmpl:   config.OfficialQQNameCardTmpl,
+		TextCmdTrustOnly:         config.TextCmdTrustOnly,
+		IgnoreUnaddressedBotCmd:  config.IgnoreUnaddressedBotCmd,
+		AliveNoticeEnable:        config.AliveNoticeEnable,
+		AliveNoticeValue:         config.AliveNoticeValue,
+		LogSizeNoticeEnable:      config.LogSizeNoticeEnable,
+		LogSizeNoticeCount:       config.LogSizeNoticeCount,
+		PlayerNameWrapEnable:     config.PlayerNameWrapEnable,
+		DiceRandomMode:           string(dice.NormalizeDiceRandomMode(config.DiceRandomMode)),
+		DiceRandomGMEnabled:      config.DiceRandomGMEnabled,
+		OnlyLogCommandInGroup:    config.OnlyLogCommandInGroup,
+		OnlyLogCommandInPrivate:  config.OnlyLogCommandInPrivate,
+		RateLimitEnabled:         config.RateLimitEnabled,
+		PersonalReplenishRate:    config.PersonalReplenishRateStr,
+		PersonalBurst:            config.PersonalBurst,
+		GroupReplenishRate:       config.GroupReplenishRateStr,
+		GroupBurst:               config.GroupBurst,
 		ServeAddress:             s.dice.Parent.ServeAddress,
 		TrayTooltip:              s.dice.Parent.GetTrayTooltip(),
-		RefuseGroupInvite:        s.dice.Config.RefuseGroupInvite,
-		FriendAddComment:         s.dice.Config.FriendAddComment,
-		WorkInQQChannel:          s.dice.Config.WorkInQQChannel,
-		QQChannelAutoOn:          s.dice.Config.QQChannelAutoOn,
-		QQChannelLogMessage:      s.dice.Config.QQChannelLogMessage,
+		RefuseGroupInvite:        config.RefuseGroupInvite,
+		FriendAddComment:         config.FriendAddComment,
+		WorkInQQChannel:          config.WorkInQQChannel,
+		QQChannelAutoOn:          config.QQChannelAutoOn,
+		QQChannelLogMessage:      config.QQChannelLogMessage,
 		DefaultCocRuleIndex:      cocRule,
 		MaxCocCardGen:            maxCard,
 		MaxExecuteTime:           maxExec,
 		MaxDeckDrawCount:         strconv.FormatInt(maxDeckDraw, 10),
-		MessageDelayRangeStart:   s.dice.Config.MessageDelayRangeStart,
-		MessageDelayRangeEnd:     s.dice.Config.MessageDelayRangeEnd,
-		QuitInactiveThreshold:    s.dice.Config.QuitInactiveThreshold.Hours() / 24,
-		QuitInactiveBatchSize:    s.dice.Config.QuitInactiveBatchSize,
-		QuitInactiveBatchWait:    s.dice.Config.QuitInactiveBatchWait,
+		MessageDelayRangeStart:   config.MessageDelayRangeStart,
+		MessageDelayRangeEnd:     config.MessageDelayRangeEnd,
+		QuitInactiveThreshold:    config.QuitInactiveThreshold.Hours() / 24,
+		QuitInactiveBatchSize:    config.QuitInactiveBatchSize,
+		QuitInactiveBatchWait:    config.QuitInactiveBatchWait,
 		ExtDefaultSettings:       extDefaultSettings,
 	}
 }
@@ -213,7 +217,17 @@ func (s *Service) buildValue() BaseSettingValueResp {
 // applyPatch prepares and validates the entire candidate before publishing any
 // setting or running callbacks. Persistence keeps the existing DiceManager policy.
 func (s *Service) applyPatch(patch BaseSettingPatch) error {
-	config := s.dice.Config
+	for range 16 {
+		err := s.applyPatchOnce(patch)
+		if !errors.Is(err, errConfigVersionConflict) {
+			return err
+		}
+	}
+	return huma.Error409Conflict("配置正被其他操作更新，请重试")
+}
+
+func (s *Service) applyPatchOnce(patch BaseSettingPatch) error {
+	config, configVersion := s.dice.ConfigSnapshotWithVersion()
 	setIfProvided(&config.MailEnable, patch.MailEnable)
 	setIfProvided(&config.MailFrom, patch.MailFrom)
 	setIfProvided(&config.MailSMTP, patch.MailSmtp)
@@ -384,9 +398,6 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 			return huma.Error400BadRequest("关闭国密源请执行 .randalgo set gm off 后重启海豹")
 		}
 		if !gmEnabled {
-			if err := s.dice.EnableDiceRandomGM(); err != nil {
-				return huma.Error400BadRequest("启用国密源失败: " + err.Error())
-			}
 			gmEnabled = true
 			config.DiceRandomGMEnabled = true
 		}
@@ -399,7 +410,18 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 		config.DiceRandomMode = string(mode)
 	}
 
-	s.dice.Config = config
+	// 国密源初始化可以重复调用且不改发布中的配置。将它放在版本发布之前，
+	// 这样初始化失败时不会公开一个尚未生效的 DiceRandomGMEnabled。
+	if config.DiceRandomGMEnabled && !s.dice.IsDiceRandomGMEnabled() {
+		if err := s.dice.EnableDiceRandomGMSource(); err != nil {
+			return huma.Error400BadRequest("启用国密源失败: " + err.Error())
+		}
+	}
+	if !s.dice.ReplaceConfigIfVersion(config, configVersion) {
+		// 另一条配置写入发生在快照之后。基于最新配置重新计算候选，
+		// 避免整份发布把并发写入的字段（例如牌堆上限）覆盖回旧值。
+		return errConfigVersionConflict
+	}
 	if patch.CommandPrefix != nil {
 		s.dice.CommandPrefix = nonEmptyStrings(*patch.CommandPrefix)
 	}

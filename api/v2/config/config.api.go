@@ -62,11 +62,12 @@ func (s *Service) GetReplyConfig(_ context.Context, _ *request.Empty) (*response
 }
 
 func (s *Service) SetReplyConfig(_ context.Context, req *ReplyConfigReq) (*response.ItemResponse[ReplyModuleConfig], error) {
-	s.dice.Config.CustomReplyConfigEnable = req.Body.CustomReplyConfigEnable
+	enabled := req.Body.CustomReplyConfigEnable
+	s.dice.UpdateConfig(func(config *dice.Config) { config.CustomReplyConfigEnable = enabled })
 	s.dice.MarkModified()
 	s.dice.Save(false)
 	return response.NewItemResponse(ReplyModuleConfig{
-		CustomReplyConfigEnable: s.dice.Config.CustomReplyConfigEnable,
+		CustomReplyConfigEnable: enabled,
 	}), nil
 }
 
@@ -84,7 +85,8 @@ func (s *Service) GetPublicDiceConfig(_ context.Context, _ *request.Empty) (*res
 }
 
 func (s *Service) SetPublicDiceConfig(_ context.Context, req *PublicDiceUpdateReq) (*response.ItemResponse[PublicDiceInfoResp], error) {
-	s.dice.Config.PublicDiceConfig = toDicePublicDiceConfig(req.Body.Config)
+	publicConfig := toDicePublicDiceConfig(req.Body.Config)
+	s.dice.UpdateConfig(func(config *dice.Config) { config.PublicDiceConfig = publicConfig })
 
 	selected := make(map[string]bool, len(req.Body.SelectedEndpointIDs))
 	for _, id := range req.Body.SelectedEndpointIDs {
@@ -105,7 +107,8 @@ func (s *Service) SetPublicDiceConfig(_ context.Context, req *PublicDiceUpdateRe
 }
 
 func (s *Service) SetPublicDiceEnable(_ context.Context, req *PublicDiceEnableReq) (*response.ItemResponse[PublicDiceInfoResp], error) {
-	s.dice.Config.Enable = req.Body.PublicDiceEnable
+	enabled := req.Body.PublicDiceEnable
+	s.dice.UpdateConfig(func(config *dice.Config) { config.Enable = enabled })
 	s.ensurePublicDiceRuntime()
 	if req.Body.PublicDiceEnable {
 		s.dice.PublicDiceInfoRegister()
@@ -132,7 +135,7 @@ func (s *Service) buildPublicDiceInfoResp() PublicDiceInfoResp {
 	}
 
 	return PublicDiceInfoResp{
-		Config:    fromDicePublicDiceConfig(s.dice.Config.PublicDiceConfig),
+		Config:    fromDicePublicDiceConfig(s.dice.ConfigSnapshot().PublicDiceConfig),
 		Endpoints: endpoints,
 	}
 }

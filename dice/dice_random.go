@@ -9,7 +9,10 @@ import (
 )
 
 func (d *Dice) getDiceRandomMode() DiceRandomMode {
-	return randcore.NormalizeMode(d.Config.DiceRandomMode)
+	d.configMu.RLock()
+	mode := d.Config.DiceRandomMode
+	d.configMu.RUnlock()
+	return randcore.NormalizeMode(mode)
 }
 
 // migrateDiceRandomGMConfig 保持旧 gm/hybrid 配置的原有行为：升级后自动启用国密源。
@@ -38,18 +41,25 @@ func (d *Dice) migrateDiceRandomGMConfig(hasGMField bool) bool {
 }
 
 func (d *Dice) EnableDiceRandomGM() error {
-	if err := globalRandSource.EnableGM(d.Logger); err != nil {
+	if err := d.EnableDiceRandomGMSource(); err != nil {
 		return err
 	}
-	d.Config.DiceRandomGMEnabled = true
+	d.SetDiceRandomGMEnabled(true)
 	return nil
+}
+
+// EnableDiceRandomGMSource 只初始化全局随机源，不发布骰子配置。
+// 管理接口可先完成这一可重入的准备工作，再以版本比较发布整份配置，
+// 避免在并发冲突时反复修改运行中的配置。
+func (d *Dice) EnableDiceRandomGMSource() error {
+	return globalRandSource.EnableGM(d.Logger)
 }
 
 func (d *Dice) DisableDiceRandomGM() error {
 	if err := globalRandSource.DisableGM(d.Logger); err != nil {
 		return err
 	}
-	d.Config.DiceRandomGMEnabled = false
+	d.SetDiceRandomGMEnabled(false)
 	if d.getDiceRandomMode() == DiceRandomModeGM {
 		d.Config.DiceRandomMode = string(DiceRandomModePCG)
 		return d.ActivateDiceRandomMode()

@@ -114,6 +114,31 @@ func TestCompatibleReplaceInlineDrawCallsDeckEachTime(t *testing.T) {
 	}
 }
 
+func TestCompatibleReplaceInlineDrawEvaluatesLeftToRight(t *testing.T) {
+	d := newInlineDrawTestDice(t)
+	got := CompatibleReplace(
+		&MsgContext{Dice: d, diceRandSrc: newPCGDiceSource(7)},
+		"左=#{DRAW-g} 右=#{DRAW-g}",
+	)
+
+	refCtx := &MsgContext{Dice: d, diceRandSrc: newPCGDiceSource(7)}
+	results := make([]string, 0, 2)
+	for range 2 {
+		exists, result, err := deckDraw(refCtx, "g", false)
+		if !exists || err != nil {
+			t.Fatalf("reference draw failed: exists=%v err=%v", exists, err)
+		}
+		results = append(results, result)
+	}
+	want := "左=" + results[0] + " 右=" + results[1]
+	if got != want {
+		t.Fatalf("inline draw order = %q, want %q", got, want)
+	}
+	if results[0] == results[1] {
+		t.Fatal("test seed produced identical values; choose a seed that exercises draw order")
+	}
+}
+
 func TestDiceFormatInlineDrawCount(t *testing.T) {
 	d := newInlineDrawTestDice(t)
 	for _, format := range []struct {

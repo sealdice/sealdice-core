@@ -173,7 +173,7 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 
 		if isAbilityScores(key) {
 			// 如果为主要属性，同时读取豁免值
-			attrs, _ := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+			attrs, _ := ctx.attrsManager().LoadByCtx(ctx)
 			stpKey := stpFormat(key)
 			// 注: 如果这里改成 eval，是不是即使原始值为computed也可以？
 			if v, exists := attrs.LoadX(stpKey); exists && (v.TypeId == ds.VMTypeInt || v.TypeId == ds.VMTypeFloat) {
@@ -606,7 +606,7 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 			if tmpl2, _ := ctx.Dice.GameSystemMap.Load("dnd5e"); tmpl2 != nil {
 				tmpl = tmpl2
 			}
-			attrs, _ := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+			attrs, _ := ctx.attrsManager().LoadByCtx(ctx)
 
 			switch val {
 			case "export":
@@ -883,7 +883,7 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 				}
 
 			case "clr":
-				attrs, _ := mctx.Dice.AttrsManager.LoadByCtx(mctx)
+				attrs, _ := mctx.attrsManager().LoadByCtx(mctx)
 				for i := 1; i < 10; i++ {
 					attrs.Delete(fmt.Sprintf("$法术位_%d", i))
 					attrs.Delete(fmt.Sprintf("$法术位上限_%d", i))
@@ -1692,7 +1692,7 @@ var dndRiLock sync.Mutex
 
 // LoadByCurGroup 从群信息中加载
 func (lst RIList) LoadByCurGroup(ctx *MsgContext) RIList {
-	am := ctx.Dice.AttrsManager
+	am := ctx.attrsManager()
 	attrs, _ := am.LoadById(ctx.Group.GroupID)
 
 	dndRiLock.Lock()
@@ -1739,7 +1739,7 @@ func (lst RIList) LoadByCurGroup(ctx *MsgContext) RIList {
 
 // SaveToGroup 写入群信息中
 func (lst RIList) SaveToGroup(ctx *MsgContext) {
-	am := ctx.Dice.AttrsManager
+	am := ctx.attrsManager()
 	attrs, _ := am.LoadById(ctx.Group.GroupID)
 	riList := ds.NewArrayVal()
 

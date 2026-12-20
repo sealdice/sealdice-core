@@ -23,6 +23,8 @@ type AttrsManager struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	m      SyncMap[string, *AttributesItem]
+	// fallback 用于独立重复脚本的私有视图：按需深拷贝下层角色数据，不写回下层。
+	fallback *AttrsManager
 }
 
 func (am *AttrsManager) Stop() {
@@ -70,6 +72,9 @@ func (am *AttrsManager) LoadByIdDirect(groupId string, userId string) (*Attribut
 }
 
 func (am *AttrsManager) UIDConvert(userId string) string {
+	if am.fallback != nil {
+		return am.fallback.UIDConvert(userId)
+	}
 	// 如果存在一个虚拟id，那么返回虚拟id，不存在原样返回
 	return userId
 }
@@ -116,6 +121,18 @@ func (am *AttrsManager) CharDelete(id string) error {
 // 3. 群属性(id为群id)
 // 4. 用户全局属性
 func (am *AttrsManager) LoadById(id string) (*AttributesItem, error) {
+	if am.fallback != nil {
+		original, err := am.fallback.LoadById(id)
+		if err != nil {
+			return nil, err
+		}
+		if cloned, ok := am.m.Load(id); ok && cloned != nil {
+			return cloned, nil
+		}
+		actual, _ := am.m.LoadOrStore(id, cloneInlineScriptAttributesItem(original))
+		return actual, nil
+	}
+
 	// 1. 如果当前有缓存，那么从缓存中返回。
 	// 但是。。如果有人把这个对象一直持有呢？
 	i, exists := am.m.Load(id)

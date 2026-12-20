@@ -320,14 +320,14 @@ func (t *GameSystemTemplateV2) GetAttrValue(ctx *MsgContext, k string) (*ds.VMVa
 	if ctx == nil || ctx.Dice == nil {
 		return nil, false
 	}
-	curAttrs := lo.Must(ctx.Dice.AttrsManager.LoadByCtx(ctx))
+	curAttrs := lo.Must(ctx.attrsManager().LoadByCtx(ctx))
 	ctx.syncAttrsForTemplate(curAttrs, t)
 	return curAttrs.LoadX(k)
 }
 
 func (t *GameSystemTemplateV2) GetRealValueBase(ctx *MsgContext, k string) (*ds.VMValue, error) {
 	if ctx.Dice != nil {
-		curAttrs := lo.Must(ctx.Dice.AttrsManager.LoadByCtx(ctx))
+		curAttrs := lo.Must(ctx.attrsManager().LoadByCtx(ctx))
 		ctx.syncAttrsForTemplate(curAttrs, t)
 		if v, exists := curAttrs.LoadX(k); exists {
 			return v, nil
@@ -542,7 +542,7 @@ func (t *GameSystemTemplate) GetRealValueBase(ctx *MsgContext, k string) (*ds.VM
 		return nil, errTemplateValueNotFound
 	}
 
-	curAttrs := lo.Must(ctx.Dice.AttrsManager.LoadByCtx(ctx))
+	curAttrs := lo.Must(ctx.attrsManager().LoadByCtx(ctx))
 	ctx.syncAttrsForTemplate(curAttrs, t.GameSystemTemplateV2)
 	if v, exists := curAttrs.LoadX(k); exists {
 		return v, nil

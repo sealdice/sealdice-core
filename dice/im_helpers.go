@@ -672,27 +672,27 @@ func CompatibleReplace(ctx *MsgContext, s string) string {
 	// 这允许在牌组名中使用不含空格的表达式(主要是为了变量)
 	if ctx != nil {
 		matches := inlineDrawRe.FindAllStringSubmatchIndex(s, -1)
-		// 从右往左替换，避免前面的结果长度变化影响后面匹配的下标。
-		for i := len(matches) - 1; i >= 0; i-- {
-			m := matches[i]
+		// 匹配下标始终来自原文，按从左到右的顺序求值并写入新的 Builder。
+		var out strings.Builder
+		out.Grow(len(s))
+		lastEnd := 0
+		for _, m := range matches {
+			out.WriteString(s[lastEnd:m[0]])
+			lastEnd = m[1]
 			times := 1
 			if m[2] != -1 {
 				count, err := strconv.ParseUint(s[m[2]:m[3]], 10, 64)
-				maxTimes := ctx.Dice.Config.MaxDeckDrawCount
-				if maxTimes <= 0 {
-					maxTimes = DefaultConfig.MaxDeckDrawCount
-				}
+				maxTimes := ctx.Dice.GetMaxDeckDrawCount()
 				if err != nil || count > uint64(^uint(0)>>1) ||
 					(count > 1 && count > uint64(maxTimes)) {
 					VarSetValueStr(ctx, "$t次数", s[m[2]:m[3]])
-					s = s[:m[0]] + DiceFormatTmpl(ctx, "其它:抽牌_轮数过多警告") + s[m[1]:]
+					out.WriteString(DiceFormatTmpl(ctx, "其它:抽牌_轮数过多警告"))
 					continue
 				}
 				times = int(count)
 			}
 
 			if times == 0 {
-				s = s[:m[0]] + s[m[1]:]
 				continue
 			}
 
@@ -723,9 +723,10 @@ func CompatibleReplace(ctx *MsgContext, s string) string {
 			} else if len(results) > 1 {
 				result = strings.Join(results, DiceFormatTmpl(ctx, "其它:抽牌_分隔符"))
 			}
-			s = s[:m[0]] + result + s[m[1]:]
+			out.WriteString(result)
 		}
-		return s
+		out.WriteString(s[lastEnd:])
+		return out.String()
 	}
 
 	// 保留无上下文时的旧行为。

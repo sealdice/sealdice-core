@@ -96,7 +96,7 @@ func formatDiceRandomModeGMAlreadyDisabledText() string {
 // 返回 true 表示命令已处理并回复；返回 false 表示继续执行普通模式切换。
 func handleGMSetCommand(ctx *MsgContext, msg *Message, confirmArg string) bool {
 	if strings.EqualFold(confirmArg, "off") {
-		if !ctx.Dice.Config.DiceRandomGMEnabled && !globalRandSource.GMEnabled() {
+		if !ctx.Dice.IsDiceRandomGMEnabled() && !globalRandSource.GMEnabled() {
 			ReplyToSender(ctx, msg, formatDiceRandomModeGMAlreadyDisabledText())
 			return true
 		}
