@@ -130,7 +130,7 @@ func TestMilkyInitialRecoveryPersistsIdentity(t *testing.T) {
 	// 对齐 Serve 的首次失败保存，后台恢复必须自行保存新取得的账号信息。
 	d.MarkModified()
 	d.Save(false)
-	if ep := readMilkySavedEndpoint(t, d); ep.UserID != "" || d.LastUpdatedTime != 0 {
+	if ep := readMilkySavedEndpoint(t, d); ep.UserID != "" || d.LastUpdatedTime.Load() != 0 {
 		t.Fatal("initial failure did not save a clean configuration without identity")
 	}
 	f.apiHealthy.Store(true)

@@ -244,7 +244,7 @@ func WalleQServe(dice *Dice, conn *EndPointInfo, password string, protocol int, 
 				pa.WalleQQrcodeData = qrdata
 				dice.Logger.Info("获取二维码成功")
 				_ = os.Rename(qrcodeFile, qrcodeFile+".bak.png")
-				dice.LastUpdatedTime = time.Now().Unix()
+				dice.LastUpdatedTime.Store(time.Now().Unix())
 				dice.Save(false)
 			} else {
 				pa.WalleQQrcodeData = nil

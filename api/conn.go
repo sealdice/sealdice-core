@@ -80,7 +80,7 @@ func ImConnectionsSetEnable(c echo.Context) error {
 		}
 	}
 
-	myDice.LastUpdatedTime = time.Now().Unix()
+	myDice.LastUpdatedTime.Store(time.Now().Unix())
 	myDice.Save(false)
 	return c.JSON(http.StatusNotFound, nil)
 }
@@ -176,7 +176,7 @@ func ImConnectionsDel(c echo.Context) error {
 	err := c.Bind(&v)
 	if err == nil {
 		defer func() {
-			myDice.LastUpdatedTime = time.Now().Unix()
+			myDice.LastUpdatedTime.Store(time.Now().Unix())
 			myDice.Save(false)
 		}()
 		for index, i := range myDice.ImSession.EndPoints {
@@ -249,7 +249,7 @@ func ImConnectionsDel(c echo.Context) error {
 				}
 			}
 		}
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 	}
 	return c.JSON(http.StatusNotFound, nil)
@@ -487,7 +487,7 @@ func ImConnectionsAddDiscord(c echo.Context) error {
 		conn := dice.NewDiscordConnItem(dice.AddDiscordEcho(*v))
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeDiscord(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -513,7 +513,7 @@ func ImConnectionsAddKook(c echo.Context) error {
 		conn := dice.NewKookConnItem(v.Token)
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeKook(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -542,7 +542,7 @@ func ImConnectionsAddTelegram(c echo.Context) error {
 
 		// myDice.Logger.Infof("成功创建endpoint")
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeTelegram(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -568,7 +568,7 @@ func ImConnectionsAddMinecraft(c echo.Context) error {
 		conn := dice.NewMinecraftConnItem(v.URL)
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeMinecraft(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -595,7 +595,7 @@ func ImConnectionsAddSealChat(c echo.Context) error {
 		conn := dice.NewSealChatConnItem(v.URL, v.Token)
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeSealChat(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -622,7 +622,7 @@ func ImConnectionsAddDodo(c echo.Context) error {
 		conn := dice.NewDodoConnItem(v.ClientID, v.Token)
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeDodo(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -646,7 +646,7 @@ func ImConnectionsAddDingTalk(c echo.Context) error {
 		conn := dice.NewDingTalkConnItem(v.ClientID, v.Token, v.Nickname, v.RobotCode)
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeDingTalk(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -673,7 +673,7 @@ func ImConnectionsAddSlack(c echo.Context) error {
 		conn := dice.NewSlackConnItem(v.AppToken, v.BotToken)
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeSlack(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -706,7 +706,7 @@ func ImConnectionsAddMilky(c echo.Context) error {
 		})
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeMilky(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -751,7 +751,7 @@ func ImConnectionsAddMilkyInternal(c echo.Context) error {
 		conn.UserID = dice.FormatDiceIDQQ(strconv.FormatUint(v.Uin, 10))
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeMilkyBuiltIn(myDice, conn)
 		return c.JSON(http.StatusOK, conn)
@@ -802,7 +802,7 @@ func ImConnectionsAddBuiltinGocq(c echo.Context) error {
 		pa.SignServerConfig = v.SignServerConfig
 
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 
 		dice.GoCqhttpServe(myDice, conn, dice.GoCqhttpLoginInfo{
 			Password:         v.Password,
@@ -812,7 +812,7 @@ func ImConnectionsAddBuiltinGocq(c echo.Context) error {
 			UseSignServer:    v.UseSignServer,
 			SignServerConfig: v.SignServerConfig,
 		})
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		return c.JSON(http.StatusOK, conn)
 	}
@@ -857,7 +857,7 @@ func ImConnectionsAddGocqSeparate(c echo.Context) error {
 		// 像Milky一样使用
 		go dice.ServePureOnebot(myDice, conn)
 		// 上次更新的时间
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		return c.JSON(http.StatusOK, conn)
 	}
@@ -900,7 +900,7 @@ func ImConnectionsAddReverseWs(c echo.Context) error {
 		// 像Milky一样使用
 		go dice.ServePureOnebot(myDice, conn)
 		// 上次更新的时间
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		return c.JSON(http.StatusOK, conn)
 	}
@@ -925,7 +925,7 @@ func ImConnectionsAddRed(c echo.Context) error {
 		conn := dice.NewRedConnItem(v.Host, v.Port, v.Token)
 		conn.BindRuntime(myDice.ImSession)
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServeRed(myDice, conn)
 		return Success(&c, Response{})
@@ -985,7 +985,7 @@ func ImConnectionsAddOfficialQQ(c echo.Context) error {
 		pa.WebhookPath = v.WebhookPath
 		pa.WebhookPort = v.WebhookPort
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Save(false)
 		go dice.ServerOfficialQQ(myDice, conn)
 		return Success(&c, Response{
@@ -1035,7 +1035,7 @@ func ImConnectionsAddOfficialQQ(c echo.Context) error {
 	pa.WebhookPath = v.WebhookPath
 	pa.WebhookPort = v.WebhookPort
 	myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-	myDice.LastUpdatedTime = time.Now().Unix()
+	myDice.LastUpdatedTime.Store(time.Now().Unix())
 	myDice.Save(false)
 	go dice.ServerOfficialQQ(myDice, conn)
 	return Success(&c, Response{
@@ -1067,7 +1067,7 @@ func ImConnectionsAddSatori(c echo.Context) error {
 	conn := dice.NewSatoriConnItem(v.Platform, v.Host, v.Port, v.Token)
 	conn.BindRuntime(myDice.ImSession)
 	myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-	myDice.LastUpdatedTime = time.Now().Unix()
+	myDice.LastUpdatedTime.Store(time.Now().Unix())
 	myDice.Save(false)
 	go dice.ServeQQ(myDice, conn)
 	return Success(&c, Response{})
@@ -1100,7 +1100,7 @@ func ImConnectionsAddBuiltinLagrange(c echo.Context) error {
 		// pa.InPackGoCqhttpProtocol = v.Protocol
 
 		myDice.ImSession.EndPoints = append(myDice.ImSession.EndPoints, conn)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		uin, err := strconv.ParseInt(v.Account, 10, 64)
 		if err != nil {
 			return err

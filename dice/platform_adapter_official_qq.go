@@ -523,7 +523,7 @@ func (pa *PlatformAdapterOfficialQQ) connect(probe *OfficialQQAccountProbeResult
 		ep.State = 1
 		ep.Enable = true
 		pa.clearQrLoginState()
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 		log.Info("official qq webhook模式启动成功")
 		return 0
@@ -596,7 +596,7 @@ func (pa *PlatformAdapterOfficialQQ) connect(probe *OfficialQQAccountProbeResult
 	ep.State = 1
 	ep.Enable = true
 	pa.clearQrLoginState()
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	log.Info("official qq 连接成功（WebSocket）；QQ 官方续期重连会自动恢复，不需要手动重启")
 	return 0
@@ -1607,7 +1607,7 @@ func (pa *PlatformAdapterOfficialQQ) SetEnable(enable bool) {
 		pa.tokenSource = nil
 		pa.clearQrLoginState()
 	}
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 }
 
 func (pa *PlatformAdapterOfficialQQ) SendSegmentToGroup(ctx *MsgContext, groupID string, msg []message.IMessageElement, flag string) {
@@ -3175,7 +3175,7 @@ func (pa *PlatformAdapterOfficialQQ) failQrLogin(logMsg string, err error) {
 	pa.markQrLoginFailed()
 	ep.State = 3
 	ep.Enable = false
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 
@@ -3270,7 +3270,7 @@ func (pa *PlatformAdapterOfficialQQ) serveQrLogin(source string) {
 				pa.QrCodeData = nil
 				pa.qrSession = nil
 				pa.qrMu.Unlock()
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 				log.Infof("official qq 扫码成功，AppID=%s，开始探测凭据", pa.AppID)
 
@@ -3310,19 +3310,19 @@ func (pa *PlatformAdapterOfficialQQ) serveQrLogin(source string) {
 					ep.State = 3
 					ep.Enable = false
 					removeOfficialQQEndpoint(d.ImSession, ep)
-					d.LastUpdatedTime = time.Now().Unix()
+					d.LastUpdatedTime.Store(time.Now().Unix())
 					d.Save(false)
 					log.Infof("official qq 临时扫码端点已移除: UIN=%s temporaryID=%s", probe.UIN, ep.ID)
 					return
 				}
 
 				pa.applyProbeResult(probe)
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 				log.Infof("official qq 扫码探测完成，UIN=%s，开始连接", probe.UIN)
 				if pa.connect(probe) != 0 {
 					ep.Enable = false
-					d.LastUpdatedTime = time.Now().Unix()
+					d.LastUpdatedTime.Store(time.Now().Unix())
 					d.Save(false)
 				}
 				return

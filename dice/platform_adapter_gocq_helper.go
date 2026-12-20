@@ -764,7 +764,7 @@ func builtinGoCqhttpServe(dice *Dice, conn *EndPointInfo, loginInfo GoCqhttpLogi
 						pa.GoCqhttpState = StateCodeInLoginDeviceLock
 						pa.GoCqhttpLoginSucceeded = true
 						pa.GoCqhttpLoginDeviceLockURL = m[1]
-						dice.LastUpdatedTime = time.Now().Unix()
+						dice.LastUpdatedTime.Store(time.Now().Unix())
 						dice.Save(false)
 					}
 				}
@@ -875,7 +875,7 @@ func builtinGoCqhttpServe(dice *Dice, conn *EndPointInfo, loginInfo GoCqhttpLogi
 					pa.GoCqhttpState = StateCodeLoginSuccessed
 					pa.GoCqhttpLoginSucceeded = true
 					dice.Logger.Infof("gocqhttp登录成功，帐号: <%s>(%s)", conn.Nickname, conn.UserID)
-					dice.LastUpdatedTime = time.Now().Unix()
+					dice.LastUpdatedTime.Store(time.Now().Unix())
 					dice.Save(false)
 
 					go ServeQQ(dice, conn)
@@ -972,14 +972,14 @@ func builtinGoCqhttpServe(dice *Dice, conn *EndPointInfo, loginInfo GoCqhttpLogi
 					pa.GoCqhttpState = StateCodeInLoginQrCode
 					pa.GoCqhttpQrcodeData = qrdata
 					dice.Logger.Info("获取二维码成功")
-					dice.LastUpdatedTime = time.Now().Unix()
+					dice.LastUpdatedTime.Store(time.Now().Unix())
 					dice.Save(false)
 					_ = os.Rename(qrcodeFile, qrcodeFile+".bak.png")
 				} else {
 					pa.GoCqhttpQrcodeData = nil
 					pa.GoCqhttpState = StateCodeLoginFailed
 					pa.GocqhttpLoginFailedReason = "获取二维码失败"
-					dice.LastUpdatedTime = time.Now().Unix()
+					dice.LastUpdatedTime.Store(time.Now().Unix())
 					dice.Save(false)
 					dice.Logger.Info("获取二维码失败，错误为: ", err.Error())
 				}

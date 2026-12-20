@@ -185,7 +185,7 @@ func ServeMilky(d *Dice, ep *EndPointInfo) {
 		if conn.Serve() != 0 {
 			d.Logger.Errorf("连接Milky失败")
 			ep.State = 3
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 		}
 	}
@@ -227,7 +227,7 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	if d.ContainerMode {
 		d.Logger.Warnf("当前处于容器模式，Milky 内置版本不可用")
 		ep.State = 3
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 		return
 	}
@@ -235,7 +235,7 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	if err != nil {
 		d.Logger.Errorf("解析QQ号失败: %s", ep.UserID)
 		ep.State = 3
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 		return
 	}
@@ -246,7 +246,7 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	runOwnsDone := false
 	defer func() {
 		if !runOwnsDone && pa.abortMilkyProcessSetup(generation, done) {
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 		}
 	}()
@@ -255,7 +255,7 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 			d.Logger.Infof("Milky 尝试连接")
 			if conn.serveMilky(generation) != 0 && pa.failMilkyProcessStart(generation) {
 				d.Logger.Errorf("连接Milky失败")
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 				BuiltinMilkyClientKill(d, ep)
 			}
@@ -354,7 +354,7 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 					return ""
 				}
 				log.Infof("Milky 登录成功，账号：<%s>(%s)", ep.Nickname, ep.UserID)
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 
 				// 经测试，若不延时，登录成功的同一时刻进行ws正向连接有几率导致第一次连接失败
@@ -419,13 +419,13 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 					return
 				}
 				log.Info("Milky 读取二维码成功")
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 			} else {
 				if !pa.setMilkyProcessQRCode(generation, nil) {
 					return
 				}
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 				log.Infof("Milky 读取二维码失败：%s", err)
 			}
@@ -444,7 +444,7 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 		if errRun != nil {
 			log.Info("Milky 进程启动失败: ", errRun)
 			if pa.failMilkyProcessStart(generation) {
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 			}
 			close(processRegistered)

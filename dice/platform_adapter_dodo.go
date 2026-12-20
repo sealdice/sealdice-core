@@ -70,7 +70,7 @@ func (pa *PlatformAdapterDodo) Serve() int {
 		pa.EndPoint.UserID = FormatDiceIDDodo(selfid.DodoSourceId)
 		pa.EndPoint.Nickname = selfid.NickName
 		d := pa.EndPoint.Session.Parent
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 	}
 	msgHandlers := &websocket.MessageHandlers{}
@@ -122,7 +122,7 @@ func (pa *PlatformAdapterDodo) Serve() int {
 			logger.Errorf("Dodo 短时间内重试次数过多，先行中断")
 			pa.EndPoint.State = 3
 			d := pa.EndPoint.Session.Parent
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 			return 1
 		}
@@ -133,7 +133,7 @@ func (pa *PlatformAdapterDodo) Serve() int {
 	pa.EndPoint.Session.Parent.Logger.Infof("Dodo 连接成功")
 	pa.EndPoint.Enable = true
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	go func() {
 		err := ws.Listen()
@@ -142,7 +142,7 @@ func (pa *PlatformAdapterDodo) Serve() int {
 			if pa.EndPoint.Enable {
 				pa.EndPoint.State = 3
 				d := pa.EndPoint.Session.Parent
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 				logger.Infof("Dodo 连接断开，正在尝试重连……")
 				pa.DoRelogin()

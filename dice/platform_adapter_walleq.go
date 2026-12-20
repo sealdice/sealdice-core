@@ -622,7 +622,7 @@ func (pa *PlatformAdapterWalleQ) Serve() int {
 				ep.Nickname = m["user_name"].(string)
 				ep.UserID = FormatDiceIDQQV12(m["user_id"].(string))
 				d := pa.EndPoint.Session.Parent
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 				return
 			case "get_group_info":
@@ -774,7 +774,7 @@ func (pa *PlatformAdapterWalleQ) SetEnable(enable bool) {
 		}
 	}
 
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 

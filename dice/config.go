@@ -2710,7 +2710,7 @@ func (d *Dice) Save(isAuto bool) {
 	saveStartTime := time.Now()
 
 	configStartTime := time.Now()
-	if d.LastUpdatedTime != 0 {
+	if d.LastUpdatedTime.Load() != 0 {
 		totalConf := &struct {
 			// copy from Dice
 			ImSession     *IMSession  `jsbind:"imSession"     json:"-"             yaml:"imSession"`
@@ -2742,7 +2742,7 @@ func (d *Dice) Save(isAuto bool) {
 				} else {
 					d.Logger.Info("保存数据")
 				}
-				d.LastUpdatedTime = 0
+				d.LastUpdatedTime.Store(0)
 			} else if err1 != nil && err2 != nil {
 				d.Logger.Error("保存 serve.yaml 和 advanced.yaml 出错", err2)
 			} else if err1 != nil {

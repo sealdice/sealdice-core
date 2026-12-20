@@ -543,7 +543,7 @@ func (pa *PlatformAdapterGocq) Serve() int {
 			ep.RefreshGroupNum()
 
 			d := pa.EndPoint.Session.Parent
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 			return
 		}
@@ -1230,7 +1230,7 @@ func (pa *PlatformAdapterGocq) DoRelogin() bool {
 			LagrangeServeRemoveSession(myDice, ep) // 删除 keystore
 			pa.GoCqhttpLastRestrictedTime = 0      // 重置风控时间
 			ep.Enable = true
-			myDice.LastUpdatedTime = time.Now().Unix()
+			myDice.LastUpdatedTime.Store(time.Now().Unix())
 			myDice.Save(false)
 			LagrangeServe(myDice, ep, LagrangeLoginInfo{
 				IsAsyncRun: true,
@@ -1244,7 +1244,7 @@ func (pa *PlatformAdapterGocq) DoRelogin() bool {
 			time.Sleep(10 * time.Second)                // 上面那个清理有概率卡住，具体不懂，改成等5s -> 10s 超过一次重试间隔
 			GoCqhttpServeRemoveSessionToken(myDice, ep) // 删除session.token
 			pa.GoCqhttpLastRestrictedTime = 0           // 重置风控时间
-			myDice.LastUpdatedTime = time.Now().Unix()
+			myDice.LastUpdatedTime.Store(time.Now().Unix())
 			myDice.Save(false)
 			GoCqhttpServe(myDice, ep, GoCqhttpLoginInfo{
 				Password:         pa.InPackGoCqhttpPassword,
@@ -1301,7 +1301,7 @@ func (pa *PlatformAdapterGocq) SetEnable(enable bool) {
 		}
 	}
 
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 

@@ -131,7 +131,7 @@ func (pa *PlatformAdapterSatori) Serve() int {
 	if login.User != nil {
 		ep.Nickname = login.User.Name
 	}
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	log.Infof("satori 连接成功，账号<%s>(%s)", pa.EndPoint.Nickname, pa.EndPoint.UserID)
 
@@ -416,7 +416,7 @@ func (pa *PlatformAdapterSatori) SetEnable(enable bool) {
 			pa.CancelFunc()
 		}
 	}
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 

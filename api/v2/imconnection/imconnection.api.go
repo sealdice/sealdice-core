@@ -557,7 +557,7 @@ func setMilkySession(d *dice.Dice, conn *dice.EndPointInfo) {
 
 func (s *Service) appendAndSave(conn *dice.EndPointInfo) {
 	s.dice.ImSession.EndPoints = append(s.dice.ImSession.EndPoints, conn)
-	s.dice.LastUpdatedTime = time.Now().Unix()
+	s.dice.LastUpdatedTime.Store(time.Now().Unix())
 	s.save()
 }
 
@@ -640,7 +640,7 @@ func (s *Service) DeleteConnection(_ context.Context, p *IDPath) (*response.Item
 	cp = append(cp, s.dice.ImSession.EndPoints[:idx]...)
 	cp = append(cp, s.dice.ImSession.EndPoints[idx+1:]...)
 	s.dice.ImSession.EndPoints = cp
-	s.dice.LastUpdatedTime = time.Now().Unix()
+	s.dice.LastUpdatedTime.Store(time.Now().Unix())
 	s.save()
 	return response.NewItemResponse[bool](true), nil
 }
@@ -665,7 +665,7 @@ func (s *Service) UpdateConnection(_ context.Context, req *UpdateReq) (*response
 	if err := s.applyUpdate(ep, key, params); err != nil {
 		return nil, err
 	}
-	s.dice.LastUpdatedTime = time.Now().Unix()
+	s.dice.LastUpdatedTime.Store(time.Now().Unix())
 	s.save()
 	s.reconnectIfEnabled(ep)
 	return response.NewItemResponse[*EndPointInfo](NewEndPointInfo(ep)), nil
@@ -686,7 +686,7 @@ func (s *Service) SetEnable(_ context.Context, req *EnableReq) (*response.ItemRe
 	} else {
 		ep.Enable = req.Body.Enable
 	}
-	s.dice.LastUpdatedTime = time.Now().Unix()
+	s.dice.LastUpdatedTime.Store(time.Now().Unix())
 	s.save()
 	return response.NewItemResponse[*EndPointInfo](NewEndPointInfo(ep)), nil
 }

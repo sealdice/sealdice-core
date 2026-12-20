@@ -228,7 +228,7 @@ func doSignIn(c echo.Context) error {
 		token := dice.RandStringBytesMaskImprSrcSB2(64) + ":" + head
 
 		myDice.Parent.AccessTokens.Store(token, true)
-		myDice.LastUpdatedTime = time.Now().Unix()
+		myDice.LastUpdatedTime.Store(time.Now().Unix())
 		myDice.Parent.Save()
 		return c.JSON(http.StatusOK, map[string]string{
 			"token": token,

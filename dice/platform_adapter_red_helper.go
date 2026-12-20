@@ -30,7 +30,7 @@ func ServeRed(d *Dice, ep *EndPointInfo) {
 	} else {
 		d.Logger.Errorf("连接 red 服务失败")
 		ep.State = 3
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 	}
 }

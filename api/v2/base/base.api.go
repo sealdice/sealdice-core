@@ -155,7 +155,7 @@ func (s *BaseService) Login(_ context.Context, req *LoginReq) (*response.ItemRes
 		}
 		token += ":" + head
 		s.dice.Parent.AccessTokens.Store(token, true)
-		s.dice.LastUpdatedTime = time.Now().Unix()
+		s.dice.LastUpdatedTime.Store(time.Now().Unix())
 		s.dice.Parent.Save()
 		return response.NewItemResponse[LoginResponse](LoginResponse{
 			Token: token,

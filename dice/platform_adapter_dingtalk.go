@@ -189,7 +189,7 @@ func (pa *PlatformAdapterDingTalk) OnGroupJoined(_ *dingtalk.Session, data *ding
 	pa.CoolAppCode = data.CoolAppCode
 	pa.RobotCode = data.RobotCode
 	d := session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	logger := session.Parent.Logger
 	ep := pa.EndPoint
@@ -265,7 +265,7 @@ func (pa *PlatformAdapterDingTalk) Serve() int {
 	pa.EndPoint.State = 1
 	pa.EndPoint.Enable = true
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	return 0
 }

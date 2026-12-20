@@ -973,7 +973,7 @@ func (p *PlatformAdapterOnebot) updateAndSave() {
 		return
 	}
 	d := session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 

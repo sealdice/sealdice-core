@@ -42,14 +42,14 @@ func serverGocq(d *Dice, ep *EndPointInfo, conn *PlatformAdapterGocq) {
 
 	ep.Enable = true
 	ep.State = 2 // 连接中
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 
 	checkQuit := func() bool {
 		if conn.GoCqhttpState == StateCodeInLoginDeviceLock {
 			d.Logger.Infof("检测到设备锁流程，暂时不再连接")
 			ep.State = 0
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 			return true
 		}
@@ -109,14 +109,14 @@ func serverWalleQ(d *Dice, ep *EndPointInfo, conn *PlatformAdapterWalleQ) {
 	conn.DiceServing = true
 	ep.Enable = true
 	ep.State = 2 // 连接中
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 
 	checkQuit := func() bool {
 		if conn.WalleQState == StateCodeInLoginDeviceLock {
 			d.Logger.Infof("检测到设备锁流程，暂时不再连接")
 			ep.State = 0
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 			return true
 		} // 暂时去掉设备锁检查
@@ -161,7 +161,7 @@ func serverRed(d *Dice, ep *EndPointInfo, conn *PlatformAdapterRed) {
 
 	ep.Enable = true
 	ep.State = 2 // 连接中
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	waitTimes := 0
 
@@ -193,7 +193,7 @@ func serverSatori(d *Dice, ep *EndPointInfo, conn *PlatformAdapterSatori) {
 
 	ep.Enable = true
 	ep.State = 2 // 连接中
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	waitTimes := 0
 
@@ -229,7 +229,7 @@ func serverOfficialQQ(d *Dice, ep *EndPointInfo, conn *PlatformAdapterOfficialQQ
 
 	ep.Enable = true
 	ep.State = 2 // 连接中
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	waitTimes := 0
 

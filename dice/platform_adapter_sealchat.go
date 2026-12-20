@@ -56,7 +56,7 @@ func (pa *PlatformAdapterSealChat) Serve() int {
 	// 初始化角色卡写入速率限制器: 60次/分钟，允许突发5次
 	pa.characterSetLimiter = rate.NewLimiter(rate.Every(time.Minute/60), 5)
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	pa.socketSetup()
 	socket.Connect()
@@ -82,7 +82,7 @@ func (pa *PlatformAdapterSealChat) socketSetup() {
 		ep.Enable = true
 
 		d := pa.EndPoint.Session.Parent
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 
 		pa._sendJSON(&socket, satori.GatewayPayloadStructure{
@@ -870,7 +870,7 @@ func ServeSealChat(d *Dice, ep *EndPointInfo) {
 		if conn.Serve() != 0 {
 			d.Logger.Errorf("连接SealChat服务失败")
 			ep.State = 3
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 		}
 	}

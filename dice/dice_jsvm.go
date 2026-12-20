@@ -1301,7 +1301,7 @@ func JsEnable(d *Dice, jsInfoName string) {
 			jsInfo.Enable = true
 		}
 	}
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 
@@ -1312,7 +1312,7 @@ func JsDisable(d *Dice, jsInfoName string) {
 			jsInfo.Enable = false
 		}
 	}
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 

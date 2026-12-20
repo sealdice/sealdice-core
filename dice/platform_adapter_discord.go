@@ -258,7 +258,7 @@ func (pa *PlatformAdapterDiscord) Serve() int {
 	pa.EndPoint.Session.Parent.Logger.Infof("Discord 服务连接成功，账号<%s>(%s)", pa.IntentSession.State.User.Username, FormatDiceIDDiscord(pa.IntentSession.State.User.ID))
 
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	return 0
 }
@@ -280,7 +280,7 @@ func (pa *PlatformAdapterDiscord) DoRelogin() bool {
 	pa.EndPoint.State = 1
 	pa.EndPoint.Enable = true
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	return true
 }
@@ -312,7 +312,7 @@ func (pa *PlatformAdapterDiscord) SetEnable(enable bool) {
 		}
 	}
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 

@@ -140,7 +140,7 @@ func (pa *PlatformAdapterMilky) watchMilkyRecovery(ctx context.Context, session 
 			session.Logger.Errorf("Milky 连接配置或鉴权失败，停止重试: %v", err)
 			if pa.failMilkySession(session) {
 				d := pa.EndPoint.Session.Parent
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 			}
 			return

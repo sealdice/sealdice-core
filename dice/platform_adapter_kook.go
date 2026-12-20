@@ -358,7 +358,7 @@ func (pa *PlatformAdapterKook) Serve() int {
 	pa.EndPoint.UserID = FormatDiceIDKook(self.ID)
 	log.Infof("KOOK 连接成功，账号<%s>(%s)", pa.EndPoint.Nickname, pa.EndPoint.UserID)
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	return 0
 }
@@ -404,7 +404,7 @@ func (pa *PlatformAdapterKook) SetEnable(enable bool) {
 		pa.IntentSession = nil
 	}
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 }
 

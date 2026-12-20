@@ -28,7 +28,7 @@ func ServeSlack(d *Dice, ep *EndPointInfo) {
 		ep.BindRuntime(d.ImSession)
 		if conn.Serve() != 0 {
 			ep.State = 3
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 			d.Logger.Info("连接失败！")
 		}

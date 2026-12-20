@@ -191,7 +191,7 @@ func LagrangeServe(dice *Dice, conn *EndPointInfo, loginInfo LagrangeLoginInfo) 
 					pa.GoCqhttpState = StateCodeLoginSuccessed
 					pa.GoCqhttpLoginSucceeded = true
 					helper.Infof("onebot: 登录成功，账号：<%s>(%s)", conn.Nickname, conn.UserID)
-					dice.LastUpdatedTime = time.Now().Unix()
+					dice.LastUpdatedTime.Store(time.Now().Unix())
 					dice.Save(false)
 					isPrintLog = false
 
@@ -233,13 +233,13 @@ func LagrangeServe(dice *Dice, conn *EndPointInfo, loginInfo LagrangeLoginInfo) 
 					pa.GoCqhttpState = StateCodeInLoginQrCode
 					pa.GoCqhttpQrcodeData = qrdata
 					helper.Info("onebot: 读取二维码成功")
-					dice.LastUpdatedTime = time.Now().Unix()
+					dice.LastUpdatedTime.Store(time.Now().Unix())
 					dice.Save(false)
 				} else {
 					pa.GoCqhttpState = StateCodeLoginFailed
 					pa.GoCqhttpQrcodeData = nil
 					pa.GocqhttpLoginFailedReason = "读取二维码失败"
-					dice.LastUpdatedTime = time.Now().Unix()
+					dice.LastUpdatedTime.Store(time.Now().Unix())
 					dice.Save(false)
 					helper.Infof("onebot: 读取二维码失败：%s", err)
 				}

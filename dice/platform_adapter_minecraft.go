@@ -50,7 +50,7 @@ func (pa *PlatformAdapterMinecraft) Serve() int {
 	pa.EndPoint.Nickname = "A Minecraft Server"
 	pa.EndPoint.UserID = "WebSocket"
 	d := pa.EndPoint.Session.Parent
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	pa.socketSetup()
 	socket.Connect()
@@ -85,7 +85,7 @@ func (pa *PlatformAdapterMinecraft) socketSetup() {
 		pa.RetryTimes = 0
 
 		d := ep.Session.Parent
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 
 		log.Info("Minecraft 连接成功")

@@ -100,7 +100,7 @@ func TestDeckDiskCacheClosePreservesConfiguration(t *testing.T) {
 	}
 	d.CloseDecks()
 	d.CloseDecks() // Runtime cleanup must be idempotent.
-	if d.LastUpdatedTime != 0 {
+	if d.LastUpdatedTime.Load() != 0 {
 		t.Error("closing runtime storage marked the configuration as modified")
 	}
 	if !d.StoreManager.InstalledDecks["installed-deck"] {

@@ -454,7 +454,7 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 		if errors.Is(err, errMilkyPermanentFailure) {
 			log.Errorf("Milky 连接配置或鉴权失败: %v", err)
 			if pa.failMilkySession(session) {
-				d.LastUpdatedTime = time.Now().Unix()
+				d.LastUpdatedTime.Store(time.Now().Unix())
 				d.Save(false)
 			}
 			return 1
@@ -463,7 +463,7 @@ func (pa *PlatformAdapterMilky) serveMilky(generation uint64) int {
 	}
 	// 首次临时失败也启动恢复流程；返回 0 表示已接管重试，内置客户端不应被杀掉。
 	pa.startMilkyRecovery(session)
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 	d.Save(false)
 	return 0
 }
@@ -695,7 +695,7 @@ func (pa *PlatformAdapterMilky) SetEnable(enable bool) {
 			pa.EndPoint.Enable = false
 		}
 		d := pa.EndPoint.Session.Parent
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 		return
 	}
@@ -707,7 +707,7 @@ func (pa *PlatformAdapterMilky) SetEnable(enable bool) {
 		pa.EndPoint.State = 0
 		pa.EndPoint.Enable = false
 		d := pa.EndPoint.Session.Parent
-		d.LastUpdatedTime = time.Now().Unix()
+		d.LastUpdatedTime.Store(time.Now().Unix())
 		d.Save(false)
 	}
 }

@@ -44,7 +44,7 @@ func ServePureOnebot(d *Dice, ep *EndPointInfo) {
 		if conn.Serve() != 0 {
 			d.Logger.Errorf("连接Pure Onebot V11失败")
 			ep.State = 3
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 		}
 	}

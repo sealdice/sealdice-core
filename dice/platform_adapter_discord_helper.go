@@ -43,7 +43,7 @@ func ServeDiscord(d *Dice, ep *EndPointInfo) {
 			d.Logger.Errorf("连接Discord服务失败")
 			ep.State = 3
 			ep.Enable = false
-			d.LastUpdatedTime = time.Now().Unix()
+			d.LastUpdatedTime.Store(time.Now().Unix())
 			d.Save(false)
 		}
 	}

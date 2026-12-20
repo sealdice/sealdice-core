@@ -201,7 +201,7 @@ type Dice struct {
 	ActiveWithGraphMu  sync.RWMutex                         `json:"-" yaml:"-"`
 	ExtRegistryVersion int64                                `json:"-" yaml:"-"`
 	RollParser         *DiceRollParser                      `yaml:"-"`
-	LastUpdatedTime    int64                                `yaml:"-"`
+	LastUpdatedTime    atomic.Int64                         `yaml:"-"`
 	TextMap            map[string]*weighted.Chooser[string] `yaml:"-"`
 	BaseConfig         BaseConfig                           `yaml:"-"`
 	// DBData          *gorm.DB               `yaml:"-"` // 数据库对象
@@ -297,7 +297,7 @@ type Dice struct {
 var globalRandSource = randcore.NewGlobalOwner(logger.M())
 
 func (d *Dice) MarkModified() {
-	d.LastUpdatedTime = time.Now().Unix()
+	d.LastUpdatedTime.Store(time.Now().Unix())
 }
 
 // GetMaxDeckDrawCount 返回牌堆调用次数上限；零值配置沿用默认上限。
