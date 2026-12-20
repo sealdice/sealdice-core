@@ -1,3 +1,4 @@
+//nolint:testpackage // Exercise both formatting engines and inspect parser tokens directly.
 package dice
 
 import (
@@ -143,9 +144,9 @@ func TestInlineScriptRepeatLimitAndError(t *testing.T) {
 				t.Fatalf("three executions = %q, %v; want %q, nil", got, err, "222")
 			}
 			for _, input := range []string{`4#{1+1}`, `999999999999999999999999#{1+1}`} {
-				got, err := engine.fn(ctx, input)
-				if err != nil || got != inlineScriptRepeatTooManyError {
-					t.Fatalf("over-limit %q = %q, %v; want marker, nil", input, got, err)
+				gotOverLimit, err := engine.fn(ctx, input)
+				if err != nil || gotOverLimit != inlineScriptRepeatTooManyError {
+					t.Fatalf("over-limit %q = %q, %v; want marker, nil", input, gotOverLimit, err)
 				}
 			}
 
