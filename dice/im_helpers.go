@@ -18,9 +18,12 @@ import (
 )
 
 var (
-	sealCodeRe = regexp.MustCompile(`\[(img|图|文本|text|语音|voice|视频|video):(.+?)]`)
-	cqCodeRe   = regexp.MustCompile(`\[CQ:.+?]`)
+	sealCodeRe   = regexp.MustCompile(`\[(img|图|文本|text|语音|voice|视频|video):(.+?)]`)
+	cqCodeRe     = regexp.MustCompile(`\[CQ:.+?]`)
+	inlineDrawRe = regexp.MustCompile(`(?:(\d+)[ \t]*)?#\{DRAW-(\{?\S+?\}?)\}`)
 )
+
+const inlineDrawTooManyError = "<%抽取错误-次数超过上限%>"
 
 type forwardMsgSender interface {
 	SendGroupForwardMsg(ctx *MsgContext, groupID string, nodes []forwardNode) bool
@@ -660,17 +663,41 @@ func (s ByLength) Less(i, j int) bool {
 func CompatibleReplace(ctx *MsgContext, s string) string {
 	s = ctx.TranslateSplit(s)
 
-	// 匹配 #{DRAW-$1}, 其中$1执行最短匹配且允许左侧右侧各有一个花括号
+	// 匹配 [次数]#{DRAW-$1}, 次数和 # 之间可以留空格或制表符。
+	// $1执行最短匹配且允许左侧右侧各有一个花括号
 	// #{DRAW-aaa} => aaa
 	// #{DRAW-{aaa} => {aaa
 	// #{DRAW-aaa}} => aaa}
 	// #{DRAW-{aaa}} => {aaa}
+	// 2#{DRAW-aaa} => 抽取两次 aaa
+	// 2 #{DRAW-aaa} => 抽取两次 aaa
 	// 这允许在牌组名中使用不含空格的表达式(主要是为了变量)
-	re := regexp.MustCompile(`#\{DRAW-(\{?\S+?\}?)\}`)
-	s = re.ReplaceAllString(s, "###DRAW-$1###")
-
 	if ctx != nil {
-		s = DeckRewrite(s, func(deckName string) string {
+		matches := inlineDrawRe.FindAllStringSubmatchIndex(s, -1)
+		// 从右往左替换，避免前面的结果长度变化影响后面匹配的下标。
+		for i := len(matches) - 1; i >= 0; i-- {
+			m := matches[i]
+			times := 1
+			if m[2] != -1 {
+				count, err := strconv.ParseUint(s[m[2]:m[3]], 10, 64)
+				maxTimes := ctx.Dice.Config.MaxExecuteTime
+				if maxTimes <= 0 {
+					maxTimes = DefaultConfig.MaxExecuteTime
+				}
+				if err != nil || count > uint64(^uint(0)>>1) ||
+					(count > 1 && count > uint64(maxTimes)) {
+					s = s[:m[0]] + inlineDrawTooManyError + s[m[1]:]
+					continue
+				}
+				times = int(count)
+			}
+
+			if times == 0 {
+				s = s[:m[0]] + s[m[1]:]
+				continue
+			}
+
+			deckName := s[m[4]:m[5]]
 			// 如果牌组名中含有表达式, 在此进行求值
 			// 不含表达式也无妨, 求值完还是原来的字符串
 			r, _, err := DiceExprTextBase(ctx, deckName, RollExtraFlags{})
@@ -678,17 +705,32 @@ func CompatibleReplace(ctx *MsgContext, s string) string {
 				deckName = r.ToString()
 			}
 
-			exists, result, err := deckDraw(ctx, deckName, false)
-			if !exists {
-				return "<%未知牌组-" + deckName + "%>"
+			results := make([]string, 0, times)
+			for range times {
+				exists, result, err := deckDraw(ctx, deckName, false)
+				if !exists {
+					results = append(results, "<%未知牌组-"+deckName+"%>")
+					break
+				}
+				if err != nil {
+					result = "<%抽取错误-" + deckName + "%>"
+				}
+				results = append(results, result)
 			}
-			if err != nil {
-				return "<%抽取错误-" + deckName + "%>"
+
+			result := ""
+			if len(results) == 1 {
+				result = results[0]
+			} else if len(results) > 1 {
+				result = strings.Join(results, DiceFormatTmpl(ctx, "其它:抽牌_分隔符"))
 			}
-			return result
-		})
+			s = s[:m[0]] + result + s[m[1]:]
+		}
+		return s
 	}
-	return s
+
+	// 保留无上下文时的旧行为。
+	return inlineDrawRe.ReplaceAllString(s, "###DRAW-$2###")
 }
 
 func FormatDiceID(ctx *MsgContext, id interface{}, isGroup bool) string {
