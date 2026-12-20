@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -23,9 +24,26 @@ import (
 )
 
 const (
-	uiPasswordMasked   = "------"
-	mailPasswordMasked = "******"
+	uiPasswordMasked          = "------"
+	mailPasswordMasked        = "******"
+	ErrCodeUIPasswordRequired = "UI_PASSWORD_REQUIRED"
+	uiPasswordRequiredMessage = "请先设置 WebUI 访问密码后再使用固件升级功能"
 )
+
+type codedStatusError struct {
+	Status  int    `json:"status"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Detail  string `json:"detail"`
+}
+
+func (e *codedStatusError) GetStatus() int {
+	return e.Status
+}
+
+func (e *codedStatusError) Error() string {
+	return e.Detail
+}
 
 type Service struct {
 	mu   sync.RWMutex
@@ -89,6 +107,23 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 	if s.dm.ContainerMode {
 		return nil, huma.Error400BadRequest("容器模式下禁止更新，请手动拉取最新镜像")
 	}
+	if !s.dm.HasUIPassword() {
+		return nil, &codedStatusError{
+			Status:  http.StatusForbidden,
+			Code:    ErrCodeUIPasswordRequired,
+			Message: uiPasswordRequiredMessage,
+			Detail:  uiPasswordRequiredMessage,
+		}
+	}
+	if !s.dm.TryBeginUpgrade() {
+		return nil, huma.Error409Conflict("已有固件升级正在进行中，请稍后再试")
+	}
+	upgradingStarted := false
+	defer func() {
+		if !upgradingStarted {
+			s.dm.EndUpgrade()
+		}
+	}()
 	form, err := extractUpgradeForm(req.RawBody)
 	if err != nil {
 		return nil, err
@@ -113,8 +148,10 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 	}
 	_ = dst.Close()
 
+	upgradingStarted = true
 	go func(path string) {
 		if !s.dm.UpdateSealdiceByFile(path) {
+			s.dm.EndUpgrade()
 			s.dice.Logger.Error("更新骰子失败")
 		}
 	}(filename)
@@ -124,7 +161,7 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 
 func (s *Service) buildValue() BaseSettingValueResp {
 	password := ""
-	if s.dice.Parent.UIPasswordHash != "" {
+	if s.dice.Parent.GetUIPasswordHash() != "" {
 		password = uiPasswordMasked
 	}
 	s.dice.UnlockCodeUpdate(false)
@@ -413,8 +450,7 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 	}
 	setIfProvided(&s.dm.ServeAddress, patch.ServeAddress)
 	if patch.UIPassword != nil && *patch.UIPassword != "" && *patch.UIPassword != uiPasswordMasked {
-		s.dm.UIPasswordHash = *patch.UIPassword
-		s.dm.AccessTokens = dice.SyncMap[string, bool]{}
+		s.dm.SetUIPasswordHash(*patch.UIPassword)
 	}
 	if patch.DiceRandomMode != nil || patch.DiceRandomGMEnabled != nil {
 		if err := s.dice.ActivateDiceRandomMode(); err != nil && s.dice.Logger != nil {

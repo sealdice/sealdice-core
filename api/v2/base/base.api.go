@@ -146,7 +146,8 @@ func (s *BaseService) Overview(_ context.Context, _ *request.Empty) (*response.I
 
 // Login 用户登录
 func (s *BaseService) Login(_ context.Context, req *LoginReq) (*response.ItemResponse[LoginResponse], error) {
-	if s.dm.UIPasswordHash == "" || s.dm.UIPasswordHash == req.Body.Password {
+	pwHash := s.dm.GetUIPasswordHash()
+	if pwHash == "" || pwHash == req.Body.Password {
 		// 改用一个其他的生成策略简化冗余代码
 		head := fmt.Sprintf("%x", time.Now().Unix())
 		token, err := nanoid.New(64)
@@ -166,14 +167,14 @@ func (s *BaseService) Login(_ context.Context, req *LoginReq) (*response.ItemRes
 
 func (s *BaseService) LoginSalt(_ context.Context, _ *request.Empty) (*response.ItemResponse[LoginSaltResponse], error) {
 	return response.NewItemResponse[LoginSaltResponse](LoginSaltResponse{
-		Salt: s.dm.UIPasswordSalt,
+		Salt: s.dm.GetUIPasswordSalt(),
 	}), nil
 }
 
 // SecurityCheck 安全配置检查
 func (s *BaseService) SecurityCheck(_ context.Context, _ *struct{}) (*response.ItemResponse[bool], error) {
 	isPublicService := strings.HasPrefix(s.dm.ServeAddress, "0.0.0.0") || s.dm.ServeAddress == ":3211"
-	isEmptyPassword := s.dm.UIPasswordHash == ""
+	isEmptyPassword := s.dm.GetUIPasswordHash() == ""
 	return response.NewItemResponse[bool](!isEmptyPassword || !isPublicService), nil
 }
 

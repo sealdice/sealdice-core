@@ -29,6 +29,13 @@ func upgrade(c echo.Context) error {
 		})
 	}
 
+	if !dm.HasUIPassword() {
+		return c.JSON(http.StatusForbidden, map[string]any{
+			"code": "UI_PASSWORD_REQUIRED",
+			"text": "请先设置 WebUI 访问密码后再使用固件升级功能",
+		})
+	}
+
 	dm.UpdateCheckRequestChan <- 1
 	time.Sleep(3 * time.Second) // 等待1s，应该能够取得新版本了。如果获取失败也不至于卡住
 

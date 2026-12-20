@@ -7,6 +7,7 @@ import {
   postSdApiV2BaseSettingUpgrade,
   putSdApiV2BaseSettingValue,
 } from '@/api';
+import { ApiError, UI_PASSWORD_REQUIRED_ERROR_CODE } from '@/api/errors';
 import { passwordHash } from '@/features/auth/crypto';
 import { notifyError } from '@/features/feedback/notifyError';
 
@@ -70,6 +71,10 @@ export function useBaseSettingMutations(message: MessageApi) {
       message.info('开始上传固件包，更新时程序可能离线');
     },
     onError: error => {
+      if (error instanceof ApiError && error.code === UI_PASSWORD_REQUIRED_ERROR_CODE) {
+        message.warning('请先在“UI 界面密码”中设置访问密码并保存后，再使用固件升级功能');
+        return;
+      }
       notifyError(error, message, '上传固件包失败');
     },
   });

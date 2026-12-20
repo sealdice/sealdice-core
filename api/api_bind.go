@@ -197,7 +197,7 @@ func forceStop(c echo.Context) error {
 
 func doSignInGetSalt(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{
-		"salt": myDice.Parent.UIPasswordSalt,
+		"salt": myDice.Parent.GetUIPasswordSalt(),
 	})
 }
 
@@ -206,7 +206,7 @@ func checkSecurity(c echo.Context) error {
 		return c.JSON(http.StatusForbidden, nil)
 	}
 	isPublicService := strings.HasPrefix(myDice.Parent.ServeAddress, "0.0.0.0") || myDice.Parent.ServeAddress == ":3211"
-	isEmptyPassword := myDice.Parent.UIPasswordHash == ""
+	isEmptyPassword := myDice.Parent.GetUIPasswordHash() == ""
 	return c.JSON(200, map[string]bool{
 		"isOk": !isEmptyPassword || !isPublicService,
 	})
@@ -235,11 +235,12 @@ func doSignIn(c echo.Context) error {
 		})
 	}
 
-	if myDice.Parent.UIPasswordHash == "" {
+	pwHash := myDice.Parent.GetUIPasswordHash()
+	if pwHash == "" {
 		return generateToken()
 	}
 
-	if myDice.Parent.UIPasswordHash == v.Password {
+	if pwHash == v.Password {
 		return generateToken()
 	}
 

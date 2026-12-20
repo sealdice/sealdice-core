@@ -28,6 +28,28 @@ func DiceNewVersionUpload(c echo.Context) error {
 		return Error(&c, "容器模式下禁止更新，请手动拉取最新镜像", Response{})
 	}
 
+	if !dm.HasUIPassword() {
+		return c.JSON(http.StatusForbidden, Response{
+			"result": false,
+			"code":   "UI_PASSWORD_REQUIRED",
+			"err":    "请先设置 WebUI 访问密码后再使用固件升级功能",
+		})
+	}
+
+	if !dm.TryBeginUpgrade() {
+		return c.JSON(http.StatusConflict, Response{
+			"result": false,
+			"code":   "UPGRADE_IN_PROGRESS",
+			"err":    "已有固件升级正在进行中，请稍后再试",
+		})
+	}
+	upgradingStarted := false
+	defer func() {
+		if !upgradingStarted {
+			dm.EndUpgrade()
+		}
+	}()
+
 	form, err := c.MultipartForm()
 	if err != nil {
 		return Error(&c, err.Error(), Response{})
@@ -71,7 +93,9 @@ func DiceNewVersionUpload(c echo.Context) error {
 
 	_ = Success(&c, Response{"result": true})
 
+	upgradingStarted = true
 	if !dm.UpdateSealdiceByFile(fn) {
+		dm.EndUpgrade()
 		myDice.Logger.Error("更新骰子失败")
 	}
 

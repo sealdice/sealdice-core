@@ -1,6 +1,7 @@
 import axios from 'axios';
 
 export const TEST_MODE_ERROR_CODE = 'TEST_MODE_BLOCKED';
+export const UI_PASSWORD_REQUIRED_ERROR_CODE = 'UI_PASSWORD_REQUIRED';
 
 export class ApiError extends Error {
   code?: string;
