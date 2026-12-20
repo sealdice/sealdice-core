@@ -18,12 +18,16 @@ export function createUppy(): Uppy {
     },
   }).use(Tus, {
     endpoint: `${getApiBaseUrl()}/sd-api/v2/upload/`,
+    chunkSize: 5 * 1024 * 1024,
     retryDelays: [0, 1000, 3000, 5000, 10000],
     withCredentials: false,
     storeFingerprintForResuming: true,
     removeFingerprintOnSuccess: true,
-    headers: (): Record<string, string> => {
+    headers: (file): Record<string, string> => {
       const token = useAuthStore(appPinia).token;
+      if (file) {
+        file.meta.requestToken = token;
+      }
       return token ? { Authorization: `Bearer ${token}` } : {};
     },
     onShouldRetry(error, _attempt, _options, next) {

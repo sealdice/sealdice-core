@@ -4,14 +4,16 @@ import type { BaseSettingPatch } from '@/api';
 import {
   getSdApiV2BaseLoginSalt,
   postSdApiV2BaseSettingMailTest,
-  postSdApiV2BaseSettingUpgrade,
   putSdApiV2BaseSettingValue,
 } from '@/api';
 import { passwordHash } from '@/features/auth/crypto';
 import { notifyError } from '@/features/feedback/notifyError';
+import { UploadError } from '@/features/upload/queue';
+import { useUploadStore } from '@/features/upload/store';
 
 const uiPasswordMasked = '------';
 const mailPasswordMasked = '******';
+const tusUIPasswordRequiredCode = 'ERR_UI_PASSWORD_REQUIRED';
 
 export async function saveBaseSettingValue(payload: BaseSettingPatch) {
   const body = { ...payload };
@@ -60,16 +62,17 @@ export function useBaseSettingMutations(message: MessageApi) {
 
   const upgradeMutation = useMutation({
     mutationFn: async (file: File) => {
-      const { data } = await postSdApiV2BaseSettingUpgrade({
-        body: { file },
-        throwOnError: true,
-      });
-      return data.item;
+      await useUploadStore().upload(file, 'upgrade');
+      return { success: true };
     },
     onSuccess: () => {
-      message.info('开始上传固件包，更新时程序可能离线');
+      message.info('固件包上传完成，更新时程序可能离线');
     },
     onError: error => {
+      if (error instanceof UploadError && error.code === tusUIPasswordRequiredCode) {
+        message.warning('请先在“UI 界面密码”中设置访问密码并保存后，再使用固件升级功能');
+        return;
+      }
       notifyError(error, message, '上传固件包失败');
     },
   });

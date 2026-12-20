@@ -8,7 +8,8 @@ export type UploadKindID =
   | 'resource'
   | 'censor'
   | 'custom-reply'
-  | 'extension-install';
+  | 'extension-install'
+  | 'upgrade';
 
 export type UploadKindContext = {
   group?: string;
@@ -57,6 +58,12 @@ export const UPLOAD_KINDS: Record<UploadKindID, UploadKind> = {
     id: 'extension-install',
     label: '扩展包',
     module: 'extension-install',
+    allowedExtensions: [],
+  },
+  upgrade: {
+    id: 'upgrade',
+    label: '固件升级包',
+    module: 'upgrade',
     allowedExtensions: [],
   },
 };
