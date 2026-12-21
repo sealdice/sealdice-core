@@ -212,3 +212,37 @@ func TestMilkyOnlineProbeDoesNotOverrideNewOfflineEvent(t *testing.T) {
 	pa.onMilkyAccountOnline(session, 1)
 	assertMilkyState(t, pa, StateConnected)
 }
+
+func TestMilkyQRCodeExpiryAndLoginSuccessAreMutuallyExclusive(t *testing.T) {
+	t.Run("expiry blocks login success and suppresses output", func(t *testing.T) {
+		pa := &PlatformAdapterMilky{EndPoint: &EndPointInfo{}}
+		gen, _ := pa.beginMilkyProcess()
+		if !pa.expireMilkyProcessQRCode(gen) {
+			t.Fatal("expected qr expiry transition to succeed")
+		}
+		if pa.expireMilkyProcessQRCode(gen) {
+			t.Fatal("duplicate qr expiry transition should be rejected")
+		}
+		if pa.setMilkyProcessLoginState(gen, MilkyLoginStateQRConnected) {
+			t.Fatal("login success should not override qr expiry")
+		}
+		if _, _, active := pa.milkyProcessOutputState(gen); active {
+			t.Fatal("expired process output should be suppressed")
+		}
+		assertMilkyState(t, pa, StateConnectionFailed)
+	})
+
+	t.Run("login success blocks late qr expiry", func(t *testing.T) {
+		pa := &PlatformAdapterMilky{EndPoint: &EndPointInfo{}}
+		gen, _ := pa.beginMilkyProcess()
+		if !pa.setMilkyProcessLoginState(gen, MilkyLoginStateQRConnected) {
+			t.Fatal("expected login success transition to succeed")
+		}
+		if pa.expireMilkyProcessQRCode(gen) {
+			t.Fatal("late qr expiry should not override login success")
+		}
+		if loginState, _, active := pa.milkyProcessOutputState(gen); !active || loginState != MilkyLoginStateQRConnected {
+			t.Fatalf("unexpected output state after login: active=%v loginState=%v", active, loginState)
+		}
+	})
+}
