@@ -2122,7 +2122,8 @@ func SetupTextHelpInfo(d *Dice, helpInfo TextTemplateWithHelpDict, texts TextTem
 			if len(helpInfoItem.Vars) == 0 {
 				var vars []string
 				existsMap := map[string]bool{}
-				for _, i := range v2 {
+				// 自动提取的变量标签仅来自原始文案，避免被用户修改的文案污染。
+				for _, i := range helpInfoItem.Origin {
 					re := regexp.MustCompile(`{(\S+?)}`)
 					m := re.FindAllStringSubmatch(i[0].(string), -1)
 					for _, j := range m {
