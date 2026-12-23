@@ -505,14 +505,35 @@ func (dm *DiceManager) ClearAccessTokens() {
 }
 
 // SetUIPasswordHash 并发安全地更新 WebUI 访问密码哈希并清空既有访问令牌。
+// 写锁覆盖哈希更新与令牌清理全过程，与 VerifyAndStoreAccessToken 互斥，
+// 防止旧密码登录在清空令牌后将迟到令牌写回。
 func (dm *DiceManager) SetUIPasswordHash(hash string) {
 	if dm == nil {
 		return
 	}
 	dm.uiPasswordLock.Lock()
+	defer dm.uiPasswordLock.Unlock()
 	dm.UIPasswordHash = hash
-	dm.uiPasswordLock.Unlock()
 	dm.ClearAccessTokens()
+}
+
+// VerifyAndStoreAccessToken 在同一把读锁内校验 WebUI 密码并写入新令牌，
+// 确保改密清空令牌后不会再残留基于旧密码签发的有效会话。
+func (dm *DiceManager) VerifyAndStoreAccessToken(password string, createToken func() (string, error)) (string, bool, error) {
+	if dm == nil {
+		return "", false, nil
+	}
+	dm.uiPasswordLock.RLock()
+	defer dm.uiPasswordLock.RUnlock()
+	if dm.UIPasswordHash != "" && dm.UIPasswordHash != password {
+		return "", false, nil
+	}
+	token, err := createToken()
+	if err != nil {
+		return "", true, err
+	}
+	dm.AccessTokens.Store(token, true)
+	return token, true, nil
 }
 
 // HasUIPassword 检查配置中是否已同时设置 WebUI 访问密码的 hash 与 salt。

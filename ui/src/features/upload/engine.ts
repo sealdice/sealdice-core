@@ -64,8 +64,9 @@ export function createUppyEngine(uppy = createUppy()): UploadEngine {
       if (shouldClearSessionForRequest(requestToken, auth.token)) {
         auth.clearAccessToken();
         queryClient.clear();
+        // 仅在清理当前会话并交由解锁弹窗接管时静音原始错误，旧令牌晚到仍需通知上传失败。
+        markApiErrorHandled(err);
       }
-      markApiErrorHandled(err);
     }
     handlers?.onError(id, err, {
       status,

@@ -36,7 +36,7 @@ func DiceConfig(c echo.Context) error {
 	}
 
 	password := ""
-	if myDice.Parent.UIPasswordHash != "" {
+	if myDice.Parent.GetUIPasswordHash() != "" {
 		password = "------"
 	}
 
@@ -383,9 +383,8 @@ func DiceConfigSet(c echo.Context) error {
 
 	if val, ok := jsonMap["uiPassword"]; ok {
 		if !dm.JustForTest {
-			myDice.Parent.UIPasswordHash = val.(string)
-			// 清空所有现有的访问令牌，强制重新登录
-			myDice.Parent.AccessTokens = dice.SyncMap[string, bool]{}
+			// 并发安全地更新密码哈希并清空所有现有的访问令牌，强制重新登录
+			myDice.Parent.SetUIPasswordHash(val.(string))
 		}
 	}
 
