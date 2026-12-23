@@ -174,6 +174,7 @@ func UpdateByFile(dm *dice.DiceManager, packName string, syncMode bool) bool {
 					errStart := cmd.Start()
 					if errStart != nil {
 						log.Error("升级程序: 执行失败 ", errStart.Error())
+						dm.EndUpgrade()
 						return
 					}
 				} else {
@@ -182,6 +183,7 @@ func UpdateByFile(dm *dice.DiceManager, packName string, syncMode bool) bool {
 					errStart := syscall.Exec(fn, args, os.Environ())
 					if errStart != nil {
 						log.Error("升级程序: 执行失败 ", errStart.Error())
+						dm.EndUpgrade()
 						return
 					}
 				}

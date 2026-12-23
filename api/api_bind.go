@@ -222,29 +222,19 @@ func doSignIn(c echo.Context) error {
 		return c.JSON(400, nil)
 	}
 
-	generateToken := func() error {
+	token, ok, _ := myDice.Parent.VerifyAndStoreAccessToken(v.Password, func() (string, error) {
 		now := time.Now().Unix()
 		head := hex.EncodeToString(Int64ToBytes(now))
-		token := dice.RandStringBytesMaskImprSrcSB2(64) + ":" + head
-
-		myDice.Parent.AccessTokens.Store(token, true)
-		myDice.LastUpdatedTime = time.Now().Unix()
-		myDice.Parent.Save()
-		return c.JSON(http.StatusOK, map[string]string{
-			"token": token,
-		})
+		return dice.RandStringBytesMaskImprSrcSB2(64) + ":" + head, nil
+	})
+	if !ok {
+		return c.JSON(400, nil)
 	}
-
-	pwHash := myDice.Parent.GetUIPasswordHash()
-	if pwHash == "" {
-		return generateToken()
-	}
-
-	if pwHash == v.Password {
-		return generateToken()
-	}
-
-	return c.JSON(400, nil)
+	myDice.LastUpdatedTime = time.Now().Unix()
+	myDice.Parent.Save()
+	return c.JSON(http.StatusOK, map[string]string{
+		"token": token,
+	})
 }
 
 func logFetchAndClear(c echo.Context) error {

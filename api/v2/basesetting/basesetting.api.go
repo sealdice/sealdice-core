@@ -115,6 +115,37 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 			Detail:  uiPasswordRequiredMessage,
 		}
 	}
+	form, err := extractUpgradeForm(req.RawBody)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = form.File.Close()
+	}()
+
+	// 先完整落盘到临时文件，再获取升级门闩，避免慢速上传长期占用全局门闩。
+	tmpFile, err := os.CreateTemp(".", ".new_package.upload-*")
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	tmpPath := tmpFile.Name()
+	keepTmp := false
+	defer func() {
+		_ = tmpFile.Close()
+		if !keepTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err = io.Copy(tmpFile, form.File); err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if err = tmpFile.Close(); err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if err = os.Chmod(tmpPath, 0o644); err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+
 	if !s.dm.TryBeginUpgrade() {
 		return nil, huma.Error409Conflict("已有固件升级正在进行中，请稍后再试")
 	}
@@ -124,13 +155,6 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 			s.dm.EndUpgrade()
 		}
 	}()
-	form, err := extractUpgradeForm(req.RawBody)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = form.File.Close()
-	}()
 
 	filename := "./new_package"
 	if runtime.GOOS == "windows" {
@@ -138,15 +162,10 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 	} else {
 		filename += ".tar.gz"
 	}
-	dst, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
+	if err = os.Rename(tmpPath, filename); err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
-	if _, err = io.Copy(dst, form.File); err != nil {
-		_ = dst.Close()
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	_ = dst.Close()
+	keepTmp = true
 
 	upgradingStarted = true
 	go func(path string) {

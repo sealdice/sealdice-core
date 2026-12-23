@@ -36,20 +36,6 @@ func DiceNewVersionUpload(c echo.Context) error {
 		})
 	}
 
-	if !dm.TryBeginUpgrade() {
-		return c.JSON(http.StatusConflict, Response{
-			"result": false,
-			"code":   "UPGRADE_IN_PROGRESS",
-			"err":    "已有固件升级正在进行中，请稍后再试",
-		})
-	}
-	upgradingStarted := false
-	defer func() {
-		if !upgradingStarted {
-			dm.EndUpgrade()
-		}
-	}()
-
 	form, err := c.MultipartForm()
 	if err != nil {
 		return Error(&c, err.Error(), Response{})
@@ -70,6 +56,43 @@ func DiceNewVersionUpload(c echo.Context) error {
 		_ = src.Close()
 	}(src)
 
+	// 先完整落盘到临时文件，再获取升级门闩，避免慢速上传长期占用全局门闩。
+	tmpFile, err := os.CreateTemp(".", ".new_package.upload-*")
+	if err != nil {
+		return Error(&c, err.Error(), Response{})
+	}
+	tmpPath := tmpFile.Name()
+	keepTmp := false
+	defer func() {
+		_ = tmpFile.Close()
+		if !keepTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err = io.Copy(tmpFile, src); err != nil {
+		return Error(&c, err.Error(), Response{})
+	}
+	if err = tmpFile.Close(); err != nil {
+		return Error(&c, err.Error(), Response{})
+	}
+	if err = os.Chmod(tmpPath, 0o644); err != nil {
+		return Error(&c, err.Error(), Response{})
+	}
+
+	if !dm.TryBeginUpgrade() {
+		return c.JSON(http.StatusConflict, Response{
+			"result": false,
+			"code":   "UPGRADE_IN_PROGRESS",
+			"err":    "已有固件升级正在进行中，请稍后再试",
+		})
+	}
+	upgradingStarted := false
+	defer func() {
+		if !upgradingStarted {
+			dm.EndUpgrade()
+		}
+	}()
+
 	// TODO: 临时将逻辑写在这里，后续根据情况再调整
 	fn := "./new_package"
 	if runtime.GOOS == "windows" {
@@ -78,16 +101,10 @@ func DiceNewVersionUpload(c echo.Context) error {
 		fn += ".tar.gz"
 	}
 
-	f2, err := os.OpenFile(fn, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
-	if err != nil {
+	if err = os.Rename(tmpPath, fn); err != nil {
 		return Error(&c, err.Error(), Response{})
 	}
-	_, err = io.Copy(f2, src)
-	if err != nil {
-		return Error(&c, err.Error(), Response{})
-	}
-
-	f2.Close()
+	keepTmp = true
 
 	myDice.Logger.Info("新版本骰子上传成功")
 
