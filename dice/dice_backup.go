@@ -271,6 +271,24 @@ func (dm *DiceManager) Backup(sel BackupSelection, fromAuto bool) (string, error
 			backup(d, filepath.Join(dataDir, "data-censor.db"))
 		}
 	}
+	if pluginDB := d.DBOperator.GetPluginDB(constant.WRITE); pluginDB != nil {
+		flushErr = service.FlushWAL(pluginDB)
+		if flushErr != nil {
+			d.Logger.Errorf("备份时plugins数据库flush出错 错误为:%v", flushErr.Error())
+		} else {
+			backup(d, filepath.Join(dataDir, "data_plugins.db"))
+		}
+	}
+	// 插件大值文件存储（data/<name>/plugin-files）与 data_plugins.db 中的引用行成对，
+	// 始终随插件数据库一起打包，避免恢复后出现悬空引用。
+	if dirOK(filepath.Join(dataDir, "plugin-files")) {
+		_ = filepath.WalkDir(filepath.Join(dataDir, "plugin-files"), func(path string, info fs.DirEntry, _ error) error {
+			if !info.IsDir() {
+				backup(d, path)
+			}
+			return nil
+		})
+	}
 
 	backup(d, filepath.Join(dataDir, "configs/text-template.yaml"))
 

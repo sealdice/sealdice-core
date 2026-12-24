@@ -1,12 +1,40 @@
 package dice //nolint:testpackage
 
 import (
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/cloudflarekv/store"
 	"go.uber.org/zap"
+
+	"sealdice-core/utils/dboperator/gormkv"
 )
+
+// TestPrinterFuncConcurrentRecordIsRaceFree guards the recorder mutex: console
+// output arrives on the JS event-loop goroutine while RecordStart/RecordEnd run
+// on HTTP handler goroutines, so both must be synchronized.
+func TestPrinterFuncConcurrentRecordIsRaceFree(t *testing.T) {
+	printer := &PrinterFunc{d: &Dice{Logger: zap.NewNop().Sugar()}}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 2000 {
+			printer.Log("concurrent log")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 2000 {
+			printer.RecordStart()
+			_ = printer.RecordEnd()
+		}
+	}()
+	wg.Wait()
+}
 
 type countingDiceSource struct {
 	values []uint64
@@ -123,5 +151,192 @@ func TestJsInit_BindsGojaRandSourceToGlobalRandSource(t *testing.T) {
 
 	if src.index != 1 {
 		t.Fatalf("system dice source consumed %d values, want 1", src.index)
+	}
+}
+
+func TestJsInit_RegistersExtendedWebAPIs(t *testing.T) {
+	d := &Dice{
+		Logger: zap.NewNop().Sugar(),
+		BaseConfig: BaseConfig{
+			DataDir: t.TempDir(),
+		},
+		ImSession: &IMSession{
+			ServiceAtNew: new(SyncMap[string, *GroupInfo]),
+			EndPoints:    []*EndPointInfo{},
+		},
+		DirtyGroups:  new(SyncMap[string, int64]),
+		AttrsManager: &AttrsManager{},
+	}
+
+	d.JsInit()
+	t.Cleanup(func() {
+		if d.JsScriptCron != nil {
+			d.JsScriptCron.Stop()
+		}
+		if d.ExtLoopManager != nil {
+			d.ExtLoopManager.SetLoop(nil)
+		}
+	})
+
+	values := make(chan bool, 1)
+	if ok := d.ExtLoopManager.GetWebLoop().RunOnLoop(func(vm *goja.Runtime) {
+		value, err := vm.RunString(`(() => {
+			const controller = new AbortController();
+			controller.abort("test");
+			return typeof fetch === "function" &&
+				typeof AbortController === "function" &&
+				controller.signal.aborted === true &&
+				typeof crypto.randomUUID === "function" &&
+				typeof WebSocket === "function" &&
+				typeof require("fetch").Response === "function" &&
+				typeof require("abort").AbortSignal === "object" &&
+				typeof require("crypto").randomUUID === "function";
+		})()`)
+		if err != nil {
+			t.Errorf("inspect globals: %v", err)
+			return
+		}
+		values <- value.ToBoolean()
+	}); !ok {
+		t.Fatal("failed to schedule runtime inspection")
+	}
+
+	if !<-values {
+		t.Fatal("extended Web APIs are not fully enabled")
+	}
+}
+
+func TestJsExtRegisterInjectsStorageNamespaces(t *testing.T) {
+	dbOperator, err := newMockDatabaseOperator(filepath.Join(t.TempDir(), "plugins.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dbOperator.Close)
+	backend, err := gormkv.NewBackend(gormkv.BackendOptions{DB: dbOperator.db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = backend.AutoMigrate(); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := backend.Namespace("storage-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Put(t.Context(), "migrated", []byte("legacy-value"), store.PutOptions{
+		ValueKind: store.ValueKindText,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &Dice{
+		Logger: zap.NewNop().Sugar(),
+		BaseConfig: BaseConfig{
+			Name:    "storage-test",
+			DataDir: t.TempDir(),
+		},
+		DBOperator:      dbOperator,
+		PluginKVBackend: backend,
+		ExtRegistry:     new(SyncMap[string, *ExtInfo]),
+		ImSession: &IMSession{
+			ServiceAtNew: new(SyncMap[string, *GroupInfo]),
+			EndPoints:    []*EndPointInfo{},
+		},
+		DirtyGroups:  new(SyncMap[string, int64]),
+		AttrsManager: &AttrsManager{},
+	}
+	d.JsInit()
+	t.Cleanup(func() {
+		if d.JsScriptCron != nil {
+			d.JsScriptCron.Stop()
+		}
+		if d.ExtLoopManager != nil {
+			d.ExtLoopManager.SetLoop(nil)
+		}
+	})
+
+	type registrationResult struct {
+		seen     string
+		original *ExtInfo
+	}
+	result := make(chan registrationResult, 1)
+	if ok := d.ExtLoopManager.GetWebLoop().RunOnLoop(func(vm *goja.Runtime) {
+		value, runErr := vm.RunString(`(() => {
+			const ext = seal.ext.new("storage-test", "author", "1");
+			globalThis.__storageTestExt = ext;
+			let seen = "";
+			ext.onLoad = function() {
+				seen = [typeof ext.storage, typeof ext.storage.kv,
+					typeof ext.storage.synckv, typeof ext.storage.kv.put,
+					typeof ext.storage.synckv.put, typeof ext.storageGet,
+					typeof ext.storageSet].join(",");
+				seen += "|" + ext.storageGet("migrated");
+				ext.storageSet("legacy-write", "written-value");
+				ext.storage.synckv.put("key", "value");
+			};
+			seal.ext.register(ext);
+			return seen;
+		})()`)
+		if runErr != nil {
+			t.Errorf("register storage extension: %v", runErr)
+			return
+		}
+		original, _ := vm.Get("__storageTestExt").Export().(*ExtInfo)
+		result <- registrationResult{seen: value.String(), original: original}
+	}); !ok {
+		t.Fatal("failed to schedule runtime registration")
+	}
+
+	got := <-result
+	if got.seen != "object,object,object,function,function,function,function|legacy-value" {
+		t.Fatalf("storage namespaces = %q", got.seen)
+	}
+	registered, ok := d.JsExtRegistry.Load("storage-test")
+	if !ok || registered == nil || registered != got.original {
+		t.Fatalf("registered extension must be the object returned by seal.ext.new: registered=%p original=%p", registered, got.original)
+	}
+
+	for key, want := range map[string]string{"key": "value", "legacy-write": "written-value"} {
+		record, found, err := repo.Get(t.Context(), key)
+		if err != nil || !found || string(record.Value) != want {
+			t.Fatalf("key %q = %#v found=%v err=%v", key, record, found, err)
+		}
+	}
+
+	// Verify bridge cache is disabled: reading via synckv then overwriting via
+	// the backend directly must immediately reflect the new value.
+	if err := repo.Put(t.Context(), "key", []byte("updated-directly"), store.PutOptions{
+		ValueKind: store.ValueKindText,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var afterDirect string
+	runOnTestJSLoop(t, d, func(vm *goja.Runtime) {
+		v, err := vm.RunString(`__storageTestExt.storage.synckv.get("key")`)
+		if err != nil {
+			t.Errorf("synckv.get after direct put: %v", err)
+			return
+		}
+		afterDirect = v.String()
+	})
+	if afterDirect != "updated-directly" {
+		t.Fatalf("synckv.get after direct put = %q, want %q", afterDirect, "updated-directly")
+	}
+
+	// Verify ClearExtStorage empties the namespace while preserving ext.storage.
+	if err := ClearExtStorage(d, got.original, "storage-test"); err != nil {
+		t.Fatal(err)
+	}
+	var afterClear string
+	runOnTestJSLoop(t, d, func(vm *goja.Runtime) {
+		v, err := vm.RunString(`__storageTestExt.storage !== null && __storageTestExt.storage.synckv.get("key") === null ? "ok" : "bad"`)
+		if err != nil {
+			t.Errorf("inspect storage after clear: %v", err)
+			return
+		}
+		afterClear = v.String()
+	})
+	if afterClear != "ok" {
+		t.Fatalf("storage after ClearExtStorage = %q, want ok", afterClear)
 	}
 }
