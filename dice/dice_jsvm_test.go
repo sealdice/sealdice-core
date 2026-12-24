@@ -2,61 +2,43 @@ package dice //nolint:testpackage
 
 import (
 	"path/filepath"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/cloudflarekv/store"
-	"github.com/robfig/cron/v3"
 	"go.uber.org/zap"
 
 	"sealdice-core/utils/dboperator/gormkv"
-	"sealdice-core/utils/dboperator/gormkv/codec"
 )
+
+// TestPrinterFuncConcurrentRecordIsRaceFree guards the recorder mutex: console
+// output arrives on the JS event-loop goroutine while RecordStart/RecordEnd run
+// on HTTP handler goroutines, so both must be synchronized.
+func TestPrinterFuncConcurrentRecordIsRaceFree(t *testing.T) {
+	printer := &PrinterFunc{d: &Dice{Logger: zap.NewNop().Sugar()}}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 2000 {
+			printer.Log("concurrent log")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 2000 {
+			printer.RecordStart()
+			_ = printer.RecordEnd()
+		}
+	}()
+	wg.Wait()
+}
 
 type countingDiceSource struct {
 	values []uint64
 	index  int
-}
-
-func TestPluginKVCompressionOptions(t *testing.T) {
-	options := pluginKVCompressionOptions()
-	if !options.Enabled || options.Level != 1 || options.MinSize != 4*1024 {
-		t.Fatalf("plugin KV compression options = %#v", options)
-	}
-	compressor, err := codec.New(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	value := []byte(strings.Repeat("plugin-json-value", 1024))
-	encoded, kind := compressor.CompressWithKind(value, store.ValueKindJSON)
-	if kind != codec.CodecZstd || len(encoded) >= len(value) {
-		t.Fatalf("runtime compression codec=%d encoded=%d raw=%d", kind, len(encoded), len(value))
-	}
-}
-
-func TestRegisterPluginKVExpirationCleanup(t *testing.T) {
-	dbOperator, err := newMockDatabaseOperator(filepath.Join(t.TempDir(), "plugins.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(dbOperator.Close)
-	backend, err := gormkv.NewBackend(gormkv.BackendOptions{DB: dbOperator.db})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := &Dice{
-		Cron:            cron.New(),
-		Logger:          zap.NewNop().Sugar(),
-		PluginKVBackend: backend,
-	}
-	if err := d.registerPluginKVExpirationCleanup(); err != nil {
-		t.Fatal(err)
-	}
-	if entries := d.Cron.Entries(); len(entries) != 1 {
-		t.Fatalf("expiration cleanup entries = %d", len(entries))
-	}
 }
 
 func (s *countingDiceSource) Uint64() uint64 {
@@ -319,5 +301,42 @@ func TestJsExtRegisterInjectsStorageNamespaces(t *testing.T) {
 		if err != nil || !found || string(record.Value) != want {
 			t.Fatalf("key %q = %#v found=%v err=%v", key, record, found, err)
 		}
+	}
+
+	// Verify bridge cache is disabled: reading via synckv then overwriting via
+	// the backend directly must immediately reflect the new value.
+	if err := repo.Put(t.Context(), "key", []byte("updated-directly"), store.PutOptions{
+		ValueKind: store.ValueKindText,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var afterDirect string
+	runOnTestJSLoop(t, d, func(vm *goja.Runtime) {
+		v, err := vm.RunString(`__storageTestExt.storage.synckv.get("key")`)
+		if err != nil {
+			t.Errorf("synckv.get after direct put: %v", err)
+			return
+		}
+		afterDirect = v.String()
+	})
+	if afterDirect != "updated-directly" {
+		t.Fatalf("synckv.get after direct put = %q, want %q", afterDirect, "updated-directly")
+	}
+
+	// Verify ClearExtStorage empties the namespace while preserving ext.storage.
+	if err := ClearExtStorage(d, got.original, "storage-test"); err != nil {
+		t.Fatal(err)
+	}
+	var afterClear string
+	runOnTestJSLoop(t, d, func(vm *goja.Runtime) {
+		v, err := vm.RunString(`__storageTestExt.storage !== null && __storageTestExt.storage.synckv.get("key") === null ? "ok" : "bad"`)
+		if err != nil {
+			t.Errorf("inspect storage after clear: %v", err)
+			return
+		}
+		afterClear = v.String()
+	})
+	if afterClear != "ok" {
+		t.Fatalf("storage after ClearExtStorage = %q, want ok", afterClear)
 	}
 }

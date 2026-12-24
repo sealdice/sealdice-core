@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/dop251/goja_nodejs/cloudflarekv/store"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Ref is the pointer row kept in the database for every file-backed (large)
@@ -22,10 +24,13 @@ import (
 // values, list / getWithMetadata work uniformly and the whole index migrates
 // with the database (SQLite → PostgreSQL / MySQL).
 type Ref struct {
-	ID           uint       `gorm:"primaryKey"`
-	Namespace    string     `gorm:"column:namespace;size:255;not null;uniqueIndex:idx_kvfile_ns_key,priority:1"`
-	Key          string     `gorm:"column:key;size:512;not null;uniqueIndex:idx_kvfile_ns_key,priority:2"`
-	Size         int64      `gorm:"column:size;not null"`
+	ID        uint   `gorm:"primaryKey"`
+	Namespace string `gorm:"column:namespace;size:255;not null;uniqueIndex:idx_kvfile_ns_key,priority:1"`
+	Key       string `gorm:"column:key;size:512;not null;uniqueIndex:idx_kvfile_ns_key,priority:2"`
+	Size      int64  `gorm:"column:size;not null"`
+	// FileName points at the current body under the namespace directory. Every
+	// write gets a unique name; rows written before versioning may have an
+	// empty value and fall back to the legacy hash-based name.
 	FileName     string     `gorm:"column:file_name;size:40;not null"`
 	MetadataJSON []byte     `gorm:"column:metadata_json"`
 	ExpiresAt    *time.Time `gorm:"column:expires_at;index"`
@@ -44,6 +49,7 @@ type Backend struct {
 	writeDB   *gorm.DB
 	files     *FileStore
 	threshold int64
+	now       func() time.Time
 }
 
 // NewBackend creates a kvfile backend. readDB/writeDB own the pointer-row
@@ -70,6 +76,7 @@ func NewBackend(readDB, writeDB *gorm.DB, fileRoot string, threshold int64) (*Ba
 		writeDB:   writeDB,
 		files:     files,
 		threshold: threshold,
+		now:       time.Now,
 	}, nil
 }
 
@@ -97,8 +104,18 @@ func (b *Backend) Namespace(small store.NamespaceStore, namespace string) (*Spli
 		files:     b.files,
 		ns:        ns,
 		threshold: b.threshold,
-		now:       time.Now,
+		now:       b.now,
 	}, nil
+}
+
+// bodyFileNameForRef returns the committed body file for a pointer row. Rows
+// written before per-version file names may have an empty FileName; those fall
+// back to the legacy stable hash name.
+func bodyFileNameForRef(ref Ref) string {
+	if ref.FileName != "" {
+		return ref.FileName
+	}
+	return hashKey(ref.Key) + ".bin"
 }
 
 // PurgeExpired removes expired file-backed values (body files and ref rows)
@@ -108,9 +125,10 @@ func (b *Backend) PurgeExpired(ctx context.Context, limit int) (PurgeExpiredResu
 	if limit <= 0 {
 		limit = 100
 	}
+	now := b.now()
 	var refs []Ref
 	err := b.readDB.WithContext(ctx).
-		Where("expires_at IS NOT NULL AND expires_at <= ?", time.Now()).
+		Where("expires_at IS NOT NULL AND expires_at <= ?", now).
 		Limit(limit).
 		Find(&refs).Error
 	if err != nil {
@@ -119,16 +137,27 @@ func (b *Backend) PurgeExpired(ctx context.Context, limit int) (PurgeExpiredResu
 
 	result := PurgeExpiredResult{}
 	for _, ref := range refs {
-		if err := b.files.DeleteBody(ref.Namespace, ref.Key); err != nil {
-			return result, err
+		// Delete only if the row still matches the scanned version (ID + FileName)
+		// and is still expired. If a concurrent write renewed, replaced, or
+		// recreated the key after the scan, RowsAffected is 0 and the body file
+		// must stay untouched.
+		del := b.writeDB.WithContext(ctx).
+			Where(
+				"id = ? AND file_name = ? AND expires_at IS NOT NULL AND expires_at <= ?",
+				ref.ID, ref.FileName, now,
+			).
+			Delete(&Ref{})
+		if del.Error != nil {
+			return result, del.Error
 		}
-		if err := b.writeDB.WithContext(ctx).
-			Where("namespace = ? AND key = ?", ref.Namespace, ref.Key).
-			Delete(&Ref{}).Error; err != nil {
+		if del.RowsAffected == 0 {
+			continue
+		}
+		result.RowsDeleted++
+		if err := b.files.DeleteBodyFile(ref.Namespace, bodyFileNameForRef(ref)); err != nil {
 			return result, err
 		}
 		result.FilesDeleted++
-		result.RowsDeleted++
 	}
 	return result, nil
 }
@@ -140,22 +169,72 @@ func (b *Backend) ClearNamespace(ctx context.Context, namespace string) error {
 	if err != nil {
 		return err
 	}
-	var refs []Ref
-	if err := b.readDB.WithContext(ctx).
-		Where("namespace = ?", ns).
-		Find(&refs).Error; err != nil {
+	if err := b.writeDB.WithContext(ctx).Where("namespace = ?", ns).Delete(&Ref{}).Error; err != nil {
 		return err
 	}
-	for _, ref := range refs {
-		_ = b.files.DeleteBody(ref.Namespace, ref.Key)
+	// Remove the namespace folder, including any unreferenced orphans.
+	return b.files.RemoveNamespaceDir(ns)
+}
+
+// GarbageCollectResult reports the outcome of an orphan sweep.
+type GarbageCollectResult struct {
+	FilesScanned int
+	FilesDeleted int
+}
+
+// CollectGarbage deletes body files that are no longer referenced by any ref
+// row, plus abandoned temp files. Only entries older than minAge are removed so
+// a body committed by an in-flight Put but whose ref row has not been published
+// yet is never collected. minAge <= 0 disables the grace period and should only
+// be used when writes are known to be stopped.
+func (b *Backend) CollectGarbage(ctx context.Context, minAge time.Duration) (GarbageCollectResult, error) {
+	if minAge < 0 {
+		minAge = 0
 	}
-	q := b.writeDB.WithContext(ctx).Where("namespace = ?", ns).Delete(&Ref{})
-	if q.Error != nil {
-		return q.Error
+	cutoff := b.now().Add(-minAge)
+	result := GarbageCollectResult{}
+	namespaces, err := b.files.Namespaces()
+	if err != nil {
+		return result, err
 	}
-	// Remove the (now empty) namespace folder, ignoring errors.
-	_ = b.files.RemoveNamespaceDir(namespace)
-	return nil
+	for _, ns := range namespaces {
+		var refs []Ref
+		if err := b.readDB.WithContext(ctx).
+			Where("namespace = ?", ns).
+			Find(&refs).Error; err != nil {
+			return result, err
+		}
+		referenced := make(map[string]struct{}, len(refs))
+		for _, ref := range refs {
+			referenced[bodyFileNameForRef(ref)] = struct{}{}
+		}
+
+		files, err := b.files.ListFiles(ns)
+		if err != nil {
+			return result, err
+		}
+		for _, file := range files {
+			result.FilesScanned++
+			if file.ModTime.After(cutoff) {
+				continue
+			}
+			switch {
+			case strings.HasSuffix(file.Name, ".bin"):
+				if _, ok := referenced[file.Name]; ok {
+					continue
+				}
+			case strings.HasSuffix(file.Name, ".tmp"):
+				// Abandoned temp body from a crashed write.
+			default:
+				continue
+			}
+			if err := b.files.DeleteFile(ns, file.Name); err != nil {
+				return result, err
+			}
+			result.FilesDeleted++
+		}
+	}
+	return result, nil
 }
 
 // DefaultPurgeBatchSize bounds how many expired file-backed values a single
@@ -214,55 +293,119 @@ func resolveExpiration(now time.Time, options store.PutOptions) *time.Time {
 // large values are promoted to a body file plus a pointer row. Both directions
 // of overwrite (small→large, large→small) are migrated automatically.
 func (s *SplitStore) Put(ctx context.Context, key string, value []byte, options store.PutOptions) error {
-	_, hasRef, err := s.getRef(ctx, key)
+	previous, hasPrevious, err := s.getRef(ctx, key)
 	if err != nil {
 		return err
 	}
 
 	if !s.isBig(int64(len(value))) {
-		// Demote: remove any existing body + ref, then store small.
-		if hasRef {
-			_ = s.files.DeleteBody(s.ns, key)
-			if err = s.deleteRef(ctx, key); err != nil {
-				return err
-			}
-		}
-		_ = s.small.Delete(ctx, key)
-		return s.small.Put(ctx, key, value, options)
+		return s.putSmall(ctx, key, value, previous, hasPrevious, options)
 	}
 
-	// Promote: write the file body, drop any existing small value, then publish
-	// the pointer row. Failures roll the body back so no half-state survives.
-	size := int64(len(value))
-	if _, err = s.files.PutBody(ctx, s.ns, key, bytes.NewReader(value)); err != nil {
+	// Promote: stage the body in a temp file so the previous value stays
+	// untouched until the new body has been committed and the pointer row has
+	// been published.
+	temp, size, err := s.files.PutBodyTemp(s.ns, bytes.NewReader(value))
+	if err != nil {
 		return err
 	}
-	_ = s.small.Delete(ctx, key)
+	return s.publishLarge(ctx, key, temp, size, previous, hasPrevious, options)
+}
+
+// putSmall publishes a small value to the database store and, when demoting
+// from a previous large value, removes the matching pointer row and body file
+// afterward. Because the small write runs first without a pre-delete, a failed
+// write always leaves the previous value intact.
+func (s *SplitStore) putSmall(ctx context.Context, key string, value []byte, previous Ref, hasPrevious bool, options store.PutOptions) error {
+	if err := s.small.Put(ctx, key, value, options); err != nil {
+		return err
+	}
+	if hasPrevious {
+		deleted, err := s.deleteRefVersion(ctx, previous)
+		if err != nil {
+			return err
+		}
+		if deleted {
+			_ = s.files.DeleteBodyFile(s.ns, bodyFileNameForRef(previous))
+		}
+	}
+	return nil
+}
+
+// publishLarge makes a staged temp body visible as a file-backed value. The
+// body is committed under a new unique file name first, so the old ref + old
+// body stay readable while the new version is prepared. The pointer row is then
+// switched to the new file; only after that is the previous body removed.
+func (s *SplitStore) publishLarge(ctx context.Context, key, temp string, size int64, previous Ref, hasPrevious bool, options store.PutOptions) error {
 	expiresAt := resolveExpiration(s.now(), options)
 	metadata, err := json.Marshal(options.Metadata)
 	if err != nil {
-		_ = s.files.DeleteBody(s.ns, key)
+		_ = s.files.DiscardTemp(temp)
 		return fmt.Errorf("kvfile: marshal metadata: %w", err)
 	}
 	if options.Metadata == nil {
 		metadata = nil
+	}
+	fileName := newBodyFileName(key)
+	if err = s.files.CommitBodyFile(s.ns, fileName, temp); err != nil {
+		return err
 	}
 	now := s.now()
 	record := Ref{
 		Namespace:    s.ns,
 		Key:          key,
 		Size:         size,
-		FileName:     hashKey(key) + ".bin",
+		FileName:     fileName,
 		MetadataJSON: metadata,
 		ExpiresAt:    expiresAt,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := s.upsertRef(ctx, record); err != nil {
-		_ = s.files.DeleteBody(s.ns, key)
+	if err = s.upsertRef(ctx, record); err != nil {
+		// The new body is unreferenced now; leave the previous ref + body
+		// untouched and remove the orphan.
+		_ = s.files.DeleteBodyFile(s.ns, fileName)
 		return err
 	}
+	if hasPrevious {
+		oldFileName := bodyFileNameForRef(previous)
+		if oldFileName != fileName {
+			_ = s.files.DeleteBodyFile(s.ns, oldFileName)
+		}
+	}
+	// The file-backed value is authoritative now; drop any stale small copy.
+	_ = s.small.Delete(ctx, key)
 	return nil
+}
+
+// openCurrentBody opens the body referenced by ref. If that body vanished
+// because an overwrite replaced the ref between the row lookup and the open, it
+// re-reads the ref once and opens the replacement version. The returned Ref is
+// the one whose body was actually opened.
+func (s *SplitStore) openCurrentBody(ctx context.Context, ref Ref) (Ref, *os.File, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		file, err := s.files.OpenBodyFile(s.ns, bodyFileNameForRef(ref))
+		if err == nil {
+			return ref, file, nil
+		}
+		if !errors.Is(err, ErrBodyMissing) {
+			return Ref{}, nil, err
+		}
+		if attempt > 0 {
+			break
+		}
+		// A concurrent overwrite may have switched the ref and removed the
+		// previous body after our lookup. Re-read the pointer row once.
+		fresh, found, getErr := s.getRef(ctx, ref.Key)
+		if getErr != nil {
+			return Ref{}, nil, getErr
+		}
+		if !found {
+			return Ref{}, nil, ErrBodyMissing
+		}
+		ref = fresh
+	}
+	return Ref{}, nil, ErrBodyMissing
 }
 
 // Get returns a value by reading the ref row (large) or the small store. Large
@@ -278,12 +421,16 @@ func (s *SplitStore) Get(ctx context.Context, key string) (store.Record, bool, e
 		if s.refExpired(ref) {
 			return store.Record{}, false, nil
 		}
-		file, err := s.files.OpenBody(s.ns, key)
+		ref, file, err := s.openCurrentBody(ctx, ref)
 		if err != nil {
 			if errors.Is(err, ErrBodyMissing) {
 				return store.Record{}, false, nil
 			}
 			return store.Record{}, false, err
+		}
+		if s.refExpired(ref) {
+			_ = file.Close()
+			return store.Record{}, false, nil
 		}
 		defer file.Close()
 		value, err := io.ReadAll(file)
@@ -308,15 +455,17 @@ func (s *SplitStore) Get(ctx context.Context, key string) (store.Record, bool, e
 
 // Delete removes a value from whichever side currently holds it.
 func (s *SplitStore) Delete(ctx context.Context, key string) error {
-	_, hasRef, err := s.getRef(ctx, key)
+	ref, hasRef, err := s.getRef(ctx, key)
 	if err != nil {
 		return err
 	}
 	if hasRef {
-		_ = s.files.DeleteBody(s.ns, key)
+		// Remove the pointer first so a failed file removal can only leave an
+		// orphan, never a live row pointing at a deleted body.
 		if err := s.deleteRef(ctx, key); err != nil {
 			return err
 		}
+		_ = s.files.DeleteBodyFile(s.ns, bodyFileNameForRef(ref))
 	}
 	return s.small.Delete(ctx, key)
 }
@@ -333,12 +482,16 @@ func (s *SplitStore) GetStream(ctx context.Context, key string) (store.StreamRec
 		if s.refExpired(ref) {
 			return store.StreamRecord{}, false, nil
 		}
-		file, openErr := s.files.OpenBody(s.ns, key)
+		ref, file, openErr := s.openCurrentBody(ctx, ref)
 		if openErr != nil {
 			if errors.Is(openErr, ErrBodyMissing) {
 				return store.StreamRecord{}, false, nil
 			}
 			return store.StreamRecord{}, false, openErr
+		}
+		if s.refExpired(ref) {
+			_ = file.Close()
+			return store.StreamRecord{}, false, nil
 		}
 		return store.StreamRecord{
 			Key:        key,
@@ -366,6 +519,11 @@ func (s *SplitStore) GetStream(ctx context.Context, key string) (store.StreamRec
 // small store if it turns out small. The previous value stays intact until the
 // commit succeeds. The body never blocks the database with a long write.
 func (s *SplitStore) PutStream(ctx context.Context, key string, body io.Reader, options store.PutOptions) error {
+	previous, hasPrevious, err := s.getRef(ctx, key)
+	if err != nil {
+		return err
+	}
+
 	// Stream to a temp file so the final size is known before choosing sides.
 	temp, size, err := s.files.PutBodyTemp(s.ns, body)
 	if err != nil {
@@ -373,47 +531,15 @@ func (s *SplitStore) PutStream(ctx context.Context, key string, body io.Reader, 
 	}
 
 	if !s.isBig(size) {
-		// Demote: fold the temp body into the small store, then discard it.
 		smallBytes, readErr := s.files.ReadTempBytes(temp)
 		_ = s.files.DiscardTemp(temp)
 		if readErr != nil {
 			return readErr
 		}
-		_ = s.small.Delete(ctx, key)
-		return s.small.Put(ctx, key, smallBytes, options)
+		return s.putSmall(ctx, key, smallBytes, previous, hasPrevious, options)
 	}
 
-	// Large: publish the temp body, drop any existing small value, then write
-	// the pointer row. Failures roll the body back so no half-state survives.
-	if err = s.files.CommitBody(s.ns, key, temp); err != nil {
-		return err
-	}
-	_ = s.small.Delete(ctx, key)
-	expiresAt := resolveExpiration(s.now(), options)
-	metadata, err := json.Marshal(options.Metadata)
-	if err != nil {
-		_ = s.files.DeleteBody(s.ns, key)
-		return fmt.Errorf("kvfile: marshal metadata: %w", err)
-	}
-	if options.Metadata == nil {
-		metadata = nil
-	}
-	now := s.now()
-	record := Ref{
-		Namespace:    s.ns,
-		Key:          key,
-		Size:         size,
-		FileName:     hashKey(key) + ".bin",
-		MetadataJSON: metadata,
-		ExpiresAt:    expiresAt,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}
-	if err := s.upsertRef(ctx, record); err != nil {
-		_ = s.files.DeleteBody(s.ns, key)
-		return err
-	}
-	return nil
+	return s.publishLarge(ctx, key, temp, size, previous, hasPrevious, options)
 }
 
 // List merges small values and file refs into one ascending, cursor-paginated
@@ -445,14 +571,18 @@ func (s *SplitStore) List(ctx context.Context, options store.ListOptions) (store
 
 	var refs []Ref
 	q := s.readDB.WithContext(ctx).
-		Where("namespace = ?", s.ns).
-		Order("key ASC").
+		Where(clause.Eq{Column: clause.Column{Name: "namespace"}, Value: s.ns}).
+		Where("expires_at IS NULL OR expires_at > ?", s.now()).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}, Desc: false}).
 		Limit(limit + 1)
 	if options.Prefix != "" {
-		q = q.Where("key LIKE ? ESCAPE '\\'", escapeLike(options.Prefix)+"%")
+		q = q.Where(clause.Expr{
+			SQL:  "? LIKE ? ESCAPE '\\'",
+			Vars: []any{clause.Column{Name: "key"}, escapeLike(options.Prefix) + "%"},
+		})
 	}
 	if after != "" {
-		q = q.Where("key > ?", after)
+		q = q.Where(clause.Gt{Column: clause.Column{Name: "key"}, Value: after})
 	}
 	if err := q.Find(&refs).Error; err != nil {
 		return store.ListResult{}, err
@@ -483,10 +613,12 @@ func (s *SplitStore) List(ctx context.Context, options store.ListOptions) (store
 		merged = append(merged, pick)
 	}
 
-	// There is more only if a source still has a next page after merged.
+	// There is more if we buffered beyond limit, if the small store itself hit
+	// its page cap (ListComplete == false), or if either slice has unread items.
 	hasMore := len(merged) > limit ||
-		(len(smallResult.Keys) > i && i < len(smallResult.Keys)) ||
-		(len(refs) > j && j < len(refs))
+		!smallResult.ListComplete ||
+		i < len(smallResult.Keys) ||
+		j < len(refs)
 	if len(merged) > limit {
 		merged = merged[:limit]
 	}
@@ -502,21 +634,14 @@ func (s *SplitStore) List(ctx context.Context, options store.ListOptions) (store
 
 // Clear removes every value (small + file) for this namespace.
 func (s *SplitStore) Clear(ctx context.Context) error {
-	// Clear file side.
-	var refs []Ref
-	if err := s.readDB.WithContext(ctx).
-		Where("namespace = ?", s.ns).
-		Find(&refs).Error; err != nil {
-		return err
-	}
-	for _, ref := range refs {
-		_ = s.files.DeleteBody(s.ns, ref.Key)
-	}
+	// Clear file side: rows first, then the whole namespace directory (this
+	// also removes any orphaned body or temp files left by a crash).
 	if err := s.writeDB.WithContext(ctx).
 		Where("namespace = ?", s.ns).
 		Delete(&Ref{}).Error; err != nil {
 		return err
 	}
+	_ = s.files.RemoveNamespaceDir(s.ns)
 	// Clear small side, if the store supports it.
 	if c, ok := s.small.(interface {
 		Clear(context.Context) error
@@ -543,7 +668,8 @@ func refKey(ref Ref) store.ListKey {
 func (s *SplitStore) getRef(ctx context.Context, key string) (Ref, bool, error) {
 	var ref Ref
 	err := s.readDB.WithContext(ctx).
-		Where("namespace = ? AND key = ?", s.ns, key).
+		Where(clause.Eq{Column: clause.Column{Name: "namespace"}, Value: s.ns}).
+		Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: key}).
 		First(&ref).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Ref{}, false, nil
@@ -554,14 +680,38 @@ func (s *SplitStore) getRef(ctx context.Context, key string) (Ref, bool, error) 
 	return ref, true, nil
 }
 
+// upsertRef publishes a pointer row. It keys on the (namespace, key) unique
+// index so overwriting an existing file-backed value updates the row instead of
+// failing with a UNIQUE constraint violation.
 func (s *SplitStore) upsertRef(ctx context.Context, record Ref) error {
-	return s.writeDB.WithContext(ctx).Save(&record).Error
+	record.ID = 0
+	return s.writeDB.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "namespace"}, {Name: "key"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"size":          record.Size,
+			"file_name":     record.FileName,
+			"metadata_json": record.MetadataJSON,
+			"expires_at":    record.ExpiresAt,
+			"updated_at":    record.UpdatedAt,
+		}),
+	}).Create(&record).Error
 }
 
 func (s *SplitStore) deleteRef(ctx context.Context, key string) error {
 	return s.writeDB.WithContext(ctx).
-		Where("namespace = ? AND key = ?", s.ns, key).
+		Where(clause.Eq{Column: clause.Column{Name: "namespace"}, Value: s.ns}).
+		Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: key}).
 		Delete(&Ref{}).Error
+}
+
+func (s *SplitStore) deleteRefVersion(ctx context.Context, ref Ref) (bool, error) {
+	del := s.writeDB.WithContext(ctx).
+		Where("id = ? AND file_name = ?", ref.ID, ref.FileName).
+		Delete(&Ref{})
+	if del.Error != nil {
+		return false, del.Error
+	}
+	return del.RowsAffected > 0, nil
 }
 
 func encodeCursor(key string) string {

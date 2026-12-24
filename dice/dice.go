@@ -76,6 +76,18 @@ func (d *Dice) registerPluginKVExpirationCleanup() error {
 		if fileResult.FilesDeleted > 0 {
 			d.Logger.Debugf("清理插件 KV 文件过期数据: files=%d rows=%d", fileResult.FilesDeleted, fileResult.RowsDeleted)
 		}
+
+		// Sweep body/temp files that are no longer referenced by any ref row.
+		// The grace period protects an in-flight write that has committed its
+		// body but has not published the pointer row yet.
+		gcResult, gcErr := d.PluginKVFileBackend.CollectGarbage(ctx, time.Hour)
+		if gcErr != nil {
+			d.Logger.Warnf("清理插件 KV 孤儿文件失败: %v", gcErr)
+			return
+		}
+		if gcResult.FilesDeleted > 0 {
+			d.Logger.Debugf("清理插件 KV 孤儿文件: files=%d", gcResult.FilesDeleted)
+		}
 	})
 	return err
 }

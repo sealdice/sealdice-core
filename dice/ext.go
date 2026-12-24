@@ -190,7 +190,7 @@ func (d *Dice) GetExtConfigFilePath(extName string, filename string) string {
 	return path.Join(d.GetExtDataDir(extName), filename)
 }
 
-// ClearExtStorage 清空扩展对应的 gormkv namespace 并重新初始化。
+// ClearExtStorage 清空扩展对应的 gormkv namespace，并保留已有 JS 绑定。
 func ClearExtStorage(d *Dice, ext *ExtInfo, name string) error {
 	if d == nil || ext == nil {
 		return errors.New("[扩展]:Dice 或扩展不能为空")
@@ -199,16 +199,8 @@ func ClearExtStorage(d *Dice, ext *ExtInfo, name string) error {
 	if target == nil {
 		return errors.New("[扩展]:目标扩展不存在")
 	}
-	err := target.StorageClose()
-	if err != nil {
-		return err
-	}
-	err = target.StorageInit()
-	if err != nil {
-		return err
-	}
-	if target.Storage == nil {
-		return errors.New("[扩展]:Storage 未初始化")
+	if d.PluginKVBackend == nil {
+		return errors.New("[扩展]:插件 KV 后端未初始化")
 	}
 	namespace := target.Name
 	if strings.TrimSpace(name) != "" {

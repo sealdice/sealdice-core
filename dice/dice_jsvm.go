@@ -48,19 +48,30 @@ var (
 var taskTimeRe = regexp.MustCompile(`^([0-1]?[0-9]|2[0-3]):([0-5][0-9])$`)
 
 type PrinterFunc struct {
+	mu       sync.Mutex
 	d        *Dice
 	isRecord bool
 	recorder []string
 }
 
 func (p *PrinterFunc) doRecord(_ string, s string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.isRecord {
 		p.recorder = append(p.recorder, s)
 	}
 }
 
-func (p *PrinterFunc) RecordStart() { p.recorder = []string{}; p.isRecord = true }
+func (p *PrinterFunc) RecordStart() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.recorder = []string{}
+	p.isRecord = true
+}
+
 func (p *PrinterFunc) RecordEnd() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	r := p.recorder
 	p.recorder = []string{}
 	return r
@@ -97,7 +108,7 @@ func (d *Dice) JsInit() {
 		eventloop.WithLogger(d.Logger))
 	versionID := d.ExtLoopManager.SetLoop(loop)
 
-	printer := &PrinterFunc{d, false, []string{}}
+	printer := &PrinterFunc{d: d, recorder: []string{}}
 	d.JsPrinter = printer
 	// console 打标签：每条来自脚本的 console 日志按来源脚本文件名打 [x.js] 前缀，
 	// 并可选择性过滤（见 console.Config.Filter）。ModuleTag 取最内层发起脚本的 basename。
@@ -285,10 +296,13 @@ func (d *Dice) JsInit() {
 			}
 			storageObject := vm.NewObject()
 			// 大值/流式由 kvfile 文件后端承载：放开桥层的 25MB 值上限（0=不设上限），
-			// 可存体量由文件存储与后续配额把控。
+			// 并关闭桥层默认 LRU 缓存，避免与 StorageSet / 管理 API 直接写入不同步。
 			kvLimits := cloudflarekv.CloudflareLimits()
 			kvLimits.MaxValueBytes = 0
-			kvOpts := []cloudflarekv.BindOption{cloudflarekv.WithLimits(kvLimits)}
+			kvOpts := []cloudflarekv.BindOption{
+				cloudflarekv.WithLimits(kvLimits),
+				cloudflarekv.WithCacheCapacity(0),
+			}
 			asyncKV := vm.NewObject()
 			if err := cloudflarekv.BindNamespaceObject(vm, loop, asyncKV, realExt.Storage, kvOpts...); err != nil {
 				d.Logger.Errorf("扩展<%s>异步 KV 注入失败: %v", realExt.Name, err)
