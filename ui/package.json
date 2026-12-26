@@ -51,7 +51,7 @@
     "docx": "^9.7.0",
     "dompurify": "^3.4.16",
     "eruda": "^3.4.3",
-    "es-toolkit": "^1.39.10",
+    "es-toolkit": "^1.53.1",
     "eventsource-parser": "^3.1.1",
     "file-saver": "^2.0.5",
     "filesize": "^11.0.13",
