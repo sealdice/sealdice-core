@@ -1,6 +1,49 @@
 import { computed, ref } from 'vue';
+import { isApiErrorHandled, markApiErrorHandled } from '@/api/errors';
 import { isFileAllowed, UPLOAD_KINDS, type UploadKindContext, type UploadKindID } from './kinds';
-import type { UploadEngine } from './engine';
+import type { UploadEngine, UploadErrorDetails } from './engine';
+
+export class UploadError extends Error {
+  code?: string;
+  status?: number;
+
+  constructor(message: string, init?: { code?: string; status?: number }) {
+    super(message);
+    this.name = 'UploadError';
+    this.code = init?.code;
+    this.status = init?.status;
+  }
+}
+
+function parseTusErrorBody(body?: string): { code?: string; message?: string } {
+  const trimmed = body?.trim();
+  if (!trimmed) return {};
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        code?: unknown;
+        message?: unknown;
+        detail?: unknown;
+      };
+      const message =
+        (typeof parsed.message === 'string' && parsed.message.trim()) ||
+        (typeof parsed.detail === 'string' && parsed.detail.trim()) ||
+        undefined;
+      const code =
+        typeof parsed.code === 'string' && parsed.code.trim() ? parsed.code.trim() : undefined;
+      if (message || code) {
+        return { code, message };
+      }
+    } catch {
+      // 非 JSON 响应体继续按 tus 纯文本错误格式解析。
+    }
+  }
+  const match = /^([A-Z][A-Z0-9_]+):\s*(.+)$/s.exec(trimmed);
+  if (match) {
+    return { code: match[1], message: match[2]?.trim() || trimmed };
+  }
+  return { message: trimmed };
+}
 
 export type UploadTaskStatus =
   | 'queued'
@@ -45,13 +88,25 @@ export function createUploadQueue(deps: {
     tasks.value = tasks.value.filter(task => task.id !== id);
     inputs.delete(id);
   };
-  function fail(id: string, error: unknown, body?: string) {
+  function fail(id: string, error: unknown, details?: UploadErrorDetails) {
     const task = find(id);
     if (!task) return;
     const reason = error instanceof Error ? error : new Error(String(error));
+    const rawBody = details?.body?.trim();
     task.status = 'error';
-    task.errorText = body?.trim() || reason.message || '上传失败';
-    inputs.get(id)?.context.onError?.(task, reason);
+    task.errorText = rawBody || reason.message || '上传失败';
+    let delivered: Error = reason;
+    if (rawBody) {
+      const parsed = parseTusErrorBody(rawBody);
+      if (parsed.code || parsed.message) {
+        delivered = new UploadError(parsed.message ?? rawBody, {
+          code: parsed.code,
+          status: details?.status,
+        });
+        if (isApiErrorHandled(reason)) markApiErrorHandled(delivered);
+      }
+    }
+    inputs.get(id)?.context.onError?.(task, delivered);
   }
 
   deps.engine.setHandlers({
@@ -73,7 +128,7 @@ export function createUploadQueue(deps: {
       remove(id);
       context?.onComplete?.(task);
     },
-    onError: (id, error, details) => fail(id, error, details?.body),
+    onError: (id, error, details) => fail(id, error, details),
   });
 
   async function prepare(id: string) {
@@ -166,7 +221,12 @@ export function createUploadQueue(deps: {
       void enqueue([file], kind, {
         ...context,
         onComplete: () => resolve(),
-        onError: (_task, error) => reject(error),
+        onError: (task, error) => {
+          // 单次 Promise 上传失败后释放队列与 Uppy 占位，避免重选同文件死锁或顶栏静默重试。
+          remove(task.id);
+          deps.engine.cancel(task.id);
+          reject(error);
+        },
         onCancel: () => reject(new DOMException('已取消上传', 'AbortError')),
       }).catch(reject);
     });

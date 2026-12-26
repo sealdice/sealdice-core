@@ -1,3 +1,7 @@
+import { markApiErrorHandled, shouldClearSessionForRequest } from '@/api/errors';
+import { useAuthStore } from '@/features/auth/store';
+import { appPinia } from '@/pinia';
+import { queryClient } from '@/queryClient';
 import { createUppy } from './uppy';
 
 // 队列与具体上传引擎之间的窄接口：真实实现是 Uppy，测试用假引擎注入。
@@ -52,7 +56,19 @@ export function createUppyEngine(uppy = createUppy()): UploadEngine {
       | undefined;
     const status = typeof resp?.status === 'number' ? resp.status : undefined;
     const rawBody = resp?.body?.xhr?.responseText;
-    handlers?.onError(id, error instanceof Error ? error : new Error(String(error)), {
+    const err = error instanceof Error ? error : new Error(String(error));
+    if (status === 401) {
+      const requestToken =
+        typeof file?.meta?.requestToken === 'string' ? file.meta.requestToken : undefined;
+      const auth = useAuthStore(appPinia);
+      if (shouldClearSessionForRequest(requestToken, auth.token)) {
+        auth.clearAccessToken();
+        queryClient.clear();
+        // 仅在清理当前会话并交由解锁弹窗接管时静音原始错误，旧令牌晚到仍需通知上传失败。
+        markApiErrorHandled(err);
+      }
+    }
+    handlers?.onError(id, err, {
       status,
       body: typeof rawBody === 'string' ? rawBody : undefined,
     });

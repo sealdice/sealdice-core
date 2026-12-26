@@ -11,6 +11,7 @@ describe('upload kinds', () => {
       'helpdoc',
       'js',
       'resource',
+      'upgrade',
     ]);
   });
 

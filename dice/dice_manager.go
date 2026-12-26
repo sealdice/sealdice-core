@@ -52,10 +52,12 @@ type DiceManager struct { //nolint:revive
 	NamesGenerator   *NamesGenerator
 	NamesInfo        map[string]map[string][]string
 
-	UIPasswordHash string
-	UIPasswordSalt string
-	AccessTokens   SyncMap[string, bool]
-	IsReady        bool
+	UIPasswordHash    string
+	UIPasswordSalt    string
+	uiPasswordLock    sync.RWMutex
+	upgradeInProgress atomic.Bool
+	AccessTokens      SyncMap[string, bool]
+	IsReady           bool
 
 	AutoBackupEnable    bool
 	AutoBackupTime      string
@@ -256,8 +258,8 @@ func (dm *DiceManager) Save() {
 	dc.ServeAddress = dm.ServeAddress
 	dc.TrayTooltip = dm.GetTrayTooltip()
 	dc.HelpDocEngineType = dm.HelpDocEngineType
-	dc.UIPasswordSalt = dm.UIPasswordSalt
-	dc.UIPasswordHash = dm.UIPasswordHash
+	dc.UIPasswordSalt = dm.GetUIPasswordSalt()
+	dc.UIPasswordHash = dm.GetUIPasswordHash()
 	dc.AccessTokens = []string{}
 	dc.AutoBackupTime = dm.AutoBackupTime
 	dc.AutoBackupEnable = dm.AutoBackupEnable
@@ -469,4 +471,90 @@ func (dm *DiceManager) TryGetUserName(id string) string {
 		return item.Name
 	}
 	return "%未知用户%"
+}
+
+// GetUIPasswordHash 并发安全地读取 WebUI 访问密码哈希。
+func (dm *DiceManager) GetUIPasswordHash() string {
+	if dm == nil {
+		return ""
+	}
+	dm.uiPasswordLock.RLock()
+	defer dm.uiPasswordLock.RUnlock()
+	return dm.UIPasswordHash
+}
+
+// GetUIPasswordSalt 并发安全地读取 WebUI 访问密码盐值。
+func (dm *DiceManager) GetUIPasswordSalt() string {
+	if dm == nil {
+		return ""
+	}
+	dm.uiPasswordLock.RLock()
+	defer dm.uiPasswordLock.RUnlock()
+	return dm.UIPasswordSalt
+}
+
+// ClearAccessTokens 并发安全地清空所有访问令牌，避免直接覆写 sync.Map 引发数据竞争。
+func (dm *DiceManager) ClearAccessTokens() {
+	if dm == nil {
+		return
+	}
+	dm.AccessTokens.Range(func(k string, _ bool) bool {
+		dm.AccessTokens.Delete(k)
+		return true
+	})
+}
+
+// SetUIPasswordHash 并发安全地更新 WebUI 访问密码哈希并清空既有访问令牌。
+// 写锁覆盖哈希更新与令牌清理全过程，与 VerifyAndStoreAccessToken 互斥，
+// 防止旧密码登录在清空令牌后将迟到令牌写回。
+func (dm *DiceManager) SetUIPasswordHash(hash string) {
+	if dm == nil {
+		return
+	}
+	dm.uiPasswordLock.Lock()
+	defer dm.uiPasswordLock.Unlock()
+	dm.UIPasswordHash = hash
+	dm.ClearAccessTokens()
+}
+
+// VerifyAndStoreAccessToken 在同一把读锁内校验 WebUI 密码并写入新令牌，
+// 确保改密清空令牌后不会再残留基于旧密码签发的有效会话。
+func (dm *DiceManager) VerifyAndStoreAccessToken(password string, createToken func() (string, error)) (string, bool, error) {
+	if dm == nil {
+		return "", false, nil
+	}
+	dm.uiPasswordLock.RLock()
+	defer dm.uiPasswordLock.RUnlock()
+	if dm.UIPasswordHash != "" && dm.UIPasswordHash != password {
+		return "", false, nil
+	}
+	token, err := createToken()
+	if err != nil {
+		return "", true, err
+	}
+	dm.AccessTokens.Store(token, true)
+	return token, true, nil
+}
+
+// HasUIPassword 检查配置中是否已同时设置 WebUI 访问密码的 hash 与 salt。
+func (dm *DiceManager) HasUIPassword() bool {
+	if dm == nil {
+		return false
+	}
+	dm.uiPasswordLock.RLock()
+	defer dm.uiPasswordLock.RUnlock()
+	return strings.TrimSpace(dm.UIPasswordHash) != "" &&
+		strings.TrimSpace(dm.UIPasswordSalt) != ""
+}
+
+// TryBeginUpgrade 尝试占用进程级固件升级门闩，防止并发覆盖 ./new_package.*。
+func (dm *DiceManager) TryBeginUpgrade() bool {
+	return dm != nil && dm.upgradeInProgress.CompareAndSwap(false, true)
+}
+
+// EndUpgrade 释放固件升级门闩（仅在落盘或触发升级失败时调用）。
+func (dm *DiceManager) EndUpgrade() {
+	if dm != nil {
+		dm.upgradeInProgress.Store(false)
+	}
 }

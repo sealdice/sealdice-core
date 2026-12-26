@@ -32,7 +32,6 @@ func TestBuildOpenAPIIncludesCurrentV2Routes(t *testing.T) {
 		"/sd-api/v2/realtime/sse",
 		"/sd-api/v2/base-setting/value",
 		"/sd-api/v2/base-setting/mail-test",
-		"/sd-api/v2/base-setting/upgrade",
 		"/sd-api/v2/backup/list",
 		"/sd-api/v2/group/list",
 		"/sd-api/v2/group/platforms",
@@ -151,6 +150,7 @@ func TestBuildOpenAPIIncludesCurrentV2Routes(t *testing.T) {
 	}
 
 	for _, removed := range []string{
+		"/sd-api/v2/base-setting/upgrade",
 		"/sd-api/v2/resource/upload",
 		"/sd-api/v2/censor/files/upload",
 		"/sd-api/v2/custom-reply/files/upload",

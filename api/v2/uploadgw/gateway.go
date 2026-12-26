@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/tus/tusd/v2/pkg/filestore"
@@ -34,6 +35,9 @@ const (
 
 	// maxUploadSize 限制单次上传大小。
 	maxUploadSize = 512 << 20 // 512 MiB
+
+	// staleUploadTTL 启动时清理超过该时长未完成的废弃暂存文件。
+	staleUploadTTL = 24 * time.Hour
 )
 
 // Gateway 是所有上传业务的统一入口。
@@ -52,6 +56,7 @@ func New(dm *dice.DiceManager, rootDir string) (*Gateway, error) {
 	if err := os.MkdirAll(rootDir, 0o755); err != nil {
 		return nil, err
 	}
+	cleanupStaleUploads(rootDir, staleUploadTTL)
 
 	store := filestore.New(rootDir)
 	locker := memorylocker.New()
@@ -70,6 +75,7 @@ func New(dm *dice.DiceManager, rootDir string) (*Gateway, error) {
 			ModuleCensor:           &censorDestination{},
 			ModuleCustomReply:      &customReplyDestination{dm: dm},
 			ModuleExtensionInstall: &extensionInstallDestination{dm: dm},
+			ModuleUpgrade:          &upgradeDestination{dm: dm},
 		},
 	}
 
@@ -78,6 +84,8 @@ func New(dm *dice.DiceManager, rootDir string) (*Gateway, error) {
 		StoreComposer:             composer,
 		MaxSize:                   maxUploadSize,
 		RespectForwardedHeaders:   true,
+		DisableConcatenation:      true,
+		Cors:                      &tusd.CorsConfig{Disable: true},
 		PreUploadCreateCallback:   g.preUploadCreate,
 		PreFinishResponseCallback: g.preFinish,
 	}
@@ -118,6 +126,10 @@ func (g *Gateway) preUploadCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.
 		return tusd.HTTPResponse{}, tusd.FileInfoChanges{},
 			tusd.NewError("ERR_TEST_MODE", "展示模式不支持该操作", http.StatusForbidden)
 	}
+	if hook.Upload.SizeIsDeferred {
+		return tusd.HTTPResponse{}, tusd.FileInfoChanges{},
+			tusd.NewError("ERR_DEFERRED_LENGTH_UNSUPPORTED", "不支持延迟声明文件大小", http.StatusBadRequest)
+	}
 	meta := normalizeMeta(hook.Upload.MetaData)
 	dst, err := g.destination(meta)
 	if err != nil {
@@ -147,6 +159,10 @@ func (g *Gateway) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
 	staged := hook.Upload.Storage[filestore.StorageKeyPath]
 	if staged == "" {
 		return tusd.HTTPResponse{}, tusd.NewError("ERR_STAGED_MISSING", "未找到暂存文件", http.StatusInternalServerError)
+	}
+	if err := dst.Validate(meta, hook.Upload.Size); err != nil {
+		g.terminate(hook)
+		return tusd.HTTPResponse{}, err
 	}
 	if err := verifySHA256(staged, meta[MetaSHA256]); err != nil {
 		g.terminate(hook)
@@ -195,4 +211,24 @@ func verifySHA256(path, wantHex string) error {
 		return tusd.NewError("ERR_CHECKSUM_MISMATCH", "文件校验失败", http.StatusBadRequest)
 	}
 	return nil
+}
+
+func cleanupStaleUploads(rootDir string, ttl time.Duration) {
+	entries, err := os.ReadDir(rootDir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-ttl)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(rootDir, entry.Name()))
+		}
+	}
 }
