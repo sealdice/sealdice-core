@@ -146,34 +146,37 @@ func (s *BaseService) Overview(_ context.Context, _ *request.Empty) (*response.I
 
 // Login 用户登录
 func (s *BaseService) Login(_ context.Context, req *LoginReq) (*response.ItemResponse[LoginResponse], error) {
-	if s.dm.UIPasswordHash == "" || s.dm.UIPasswordHash == req.Body.Password {
-		// 改用一个其他的生成策略简化冗余代码
+	token, ok, err := s.dm.VerifyAndStoreAccessToken(req.Body.Password, func() (string, error) {
 		head := fmt.Sprintf("%x", time.Now().Unix())
-		token, err := nanoid.New(64)
-		if err != nil {
-			return nil, err
+		tok, genErr := nanoid.New(64)
+		if genErr != nil {
+			return "", genErr
 		}
-		token += ":" + head
-		s.dice.Parent.AccessTokens.Store(token, true)
-		s.dice.LastUpdatedTime = time.Now().Unix()
-		s.dice.Parent.Save()
-		return response.NewItemResponse[LoginResponse](LoginResponse{
-			Token: token,
-		}), nil
+		return tok + ":" + head, nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return nil, huma.Error401Unauthorized("Invalid password")
+	if !ok {
+		return nil, huma.Error401Unauthorized("Invalid password")
+	}
+	s.dice.LastUpdatedTime = time.Now().Unix()
+	s.dice.Parent.Save()
+	return response.NewItemResponse[LoginResponse](LoginResponse{
+		Token: token,
+	}), nil
 }
 
 func (s *BaseService) LoginSalt(_ context.Context, _ *request.Empty) (*response.ItemResponse[LoginSaltResponse], error) {
 	return response.NewItemResponse[LoginSaltResponse](LoginSaltResponse{
-		Salt: s.dm.UIPasswordSalt,
+		Salt: s.dm.GetUIPasswordSalt(),
 	}), nil
 }
 
 // SecurityCheck 安全配置检查
 func (s *BaseService) SecurityCheck(_ context.Context, _ *struct{}) (*response.ItemResponse[bool], error) {
 	isPublicService := strings.HasPrefix(s.dm.ServeAddress, "0.0.0.0") || s.dm.ServeAddress == ":3211"
-	isEmptyPassword := s.dm.UIPasswordHash == ""
+	isEmptyPassword := s.dm.GetUIPasswordHash() == ""
 	return response.NewItemResponse[bool](!isEmptyPassword || !isPublicService), nil
 }
 

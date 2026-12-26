@@ -144,6 +144,9 @@
             上传压缩包
           </n-button>
         </n-upload>
+        <n-text v-if="needsUIPassword" type="warning" class="text-xs">
+          请先在“UI 界面密码”中设置访问密码并保存后，再使用固件升级功能
+        </n-text>
       </div>
     </div>
   </SettingRow>
@@ -188,6 +191,13 @@ const emit = defineEmits<{
 const dialog = useDialog();
 const revealUnlockCode = ref(false);
 const upgradeConfirmed = ref(false);
+const needsUIPassword = computed(
+  () =>
+    !props.isContainerMode &&
+    props.initialModel !== null &&
+    props.initialModel !== undefined &&
+    !props.initialModel.uiPassword
+);
 
 const fieldKey = computed(() => props.field.key);
 const fieldValue = computed(() => {

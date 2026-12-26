@@ -29,11 +29,31 @@ func upgrade(c echo.Context) error {
 		})
 	}
 
+	if !dm.HasUIPassword() {
+		return c.JSON(http.StatusForbidden, map[string]any{
+			"code": "UI_PASSWORD_REQUIRED",
+			"text": "请先设置 WebUI 访问密码后再使用固件升级功能",
+		})
+	}
+
 	dm.UpdateCheckRequestChan <- 1
 	time.Sleep(3 * time.Second) // 等待1s，应该能够取得新版本了。如果获取失败也不至于卡住
 
 	if dm.AppVersionOnline != nil {
 		if dm.AppVersionOnline.VersionLatestCode != dm.AppVersionCode {
+			if !dm.TryBeginUpgrade() {
+				return c.JSON(http.StatusConflict, map[string]any{
+					"code": "UPGRADE_IN_PROGRESS",
+					"text": "已有固件升级正在进行中，请稍后再试",
+				})
+			}
+			upgradingStarted := false
+			defer func() {
+				if !upgradingStarted {
+					dm.EndUpgrade()
+				}
+			}()
+
 			dm.UpdateRequestChan <- struct{}{}
 			ret := <-dm.UpdateDownloadedChan
 			if ret == "" {
@@ -45,6 +65,7 @@ func upgrade(c echo.Context) error {
 				myDice.Logger.Infof("将备份文件复制到此路径: %s", tmpPath)
 				_ = cp.Copy(bakFn, tmpPath)
 
+				upgradingStarted = true
 				dm.UpdateRequestChan <- struct{}{}
 				return c.JSON(200, map[string]interface{}{
 					"text": "准备开始升级，服务即将离线",
