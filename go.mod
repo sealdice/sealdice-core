@@ -44,7 +44,7 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/juliangruber/go-intersect v1.1.0
 	github.com/kardianos/service v1.2.4
-	github.com/klauspost/compress v1.18.7
+	github.com/klauspost/compress v1.20.2
 	github.com/labstack/echo/v4 v4.16.3
 	github.com/lascape/sat v1.0.4
 	github.com/lonelyevil/kook v0.0.31
