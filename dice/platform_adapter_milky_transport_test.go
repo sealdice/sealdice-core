@@ -129,6 +129,7 @@ func (f *milkyRecoveryFixture) startRecovery() {
 }
 
 func TestMilkySDKDisconnectAndRecovery(t *testing.T) {
+	t.Parallel()
 	f := newMilkyRecoveryFixture(t)
 	f.wsHealthy.Store(false)
 	_ = (<-f.peers).Close()
@@ -151,6 +152,7 @@ func TestMilkySDKDisconnectAndRecovery(t *testing.T) {
 }
 
 func TestMilkySDKDoesNotPollWhileConnected(t *testing.T) {
+	t.Parallel()
 	f := newMilkyRecoveryFixture(t)
 	calls := f.apiCalls.Load()
 	// 恢复间隔为 20ms；正常连接跨过多个间隔也不应再次请求登录 API。
@@ -178,6 +180,7 @@ func TestMilkySDKStaleConnectKeepsReconnectOwnership(t *testing.T) {
 }
 
 func TestMilkySDKReconnectWaitsForAccountRecovery(t *testing.T) {
+	t.Parallel()
 	f := newMilkyRecoveryFixture(t)
 	f.loggedIn.Store(false)
 	_ = (<-f.peers).Close()
@@ -194,6 +197,7 @@ func TestMilkySDKReconnectWaitsForAccountRecovery(t *testing.T) {
 }
 
 func TestMilkySDKIgnoresReplacedSession(t *testing.T) {
+	t.Parallel()
 	f := newMilkyRecoveryFixture(t)
 	current, err := milky.New(f.session.WSGateway, f.session.RestGateway, f.session.Token, noopMilkyLogger{})
 	if err != nil {
@@ -211,6 +215,7 @@ func TestMilkySDKIgnoresReplacedSession(t *testing.T) {
 }
 
 func TestMilkySDKRecoversBotOfflineAndIgnoresStoppedSessions(t *testing.T) {
+	t.Parallel()
 	f := newMilkyRecoveryFixture(t)
 	f.loggedIn.Store(false)
 	f.pa.onMilkyBotOffline(f.session, "kicked offline")
@@ -286,8 +291,10 @@ func TestMilkySDKRequestCancellation(t *testing.T) {
 }
 
 func TestMilkyInitialTransientFailureRetries(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"API unavailable", "QQ offline", "WebSocket unavailable"} {
 		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
 			f := newMilkyGatewayFixture(t)
 			switch failure {
 			case "API unavailable":

@@ -184,6 +184,7 @@ func newQuitCommandTestContext(t *testing.T, d *Dice, ep *EndPointInfo, senderID
 func TestBotByeWithoutConfirmQuitsCurrentGroup(t *testing.T) {
 	d, ep, adapter, cleanup := newExecuteNewTestDice(t)
 	defer cleanup()
+	t.Parallel()
 
 	ep.Platform = "TG"
 	d.Config.BotExitWithoutAt = true
@@ -202,6 +203,7 @@ func TestBotByeWithoutConfirmQuitsCurrentGroup(t *testing.T) {
 func TestBotByeTargetGroupNormalizesAndQuitsTarget(t *testing.T) {
 	d, ep, adapter, cleanup := newExecuteNewTestDice(t)
 	defer cleanup()
+	t.Parallel()
 
 	ep.Platform = "TG"
 	d.Config.BotExitWithoutAt = true
@@ -239,6 +241,7 @@ func TestBotByeWithExtraArgsShowsHelpAndDoesNotQuit(t *testing.T) {
 func TestDismissAcceptsFourDigitConfirmationCode(t *testing.T) {
 	d, ep, adapter, cleanup := newExecuteNewTestDice(t)
 	defer cleanup()
+	t.Parallel()
 
 	d.Config.BotExitWithoutAt = true
 	ctx, msg := newQuitCommandTestContext(t, d, ep, "QQ:9004", "QQ-Group:2004", "DismissGroup")
@@ -387,6 +390,7 @@ func newMilkyQuitCommandTestContext(t *testing.T, d *Dice, senderID, groupID, gr
 func TestDismissMilkyOwnerRequiresConfirmationBeforeQuit(t *testing.T) {
 	d, _, _, cleanup := newExecuteNewTestDice(t)
 	defer cleanup()
+	t.Parallel()
 
 	ctx, msg, harness, closeHarness := newMilkyQuitCommandTestContext(t, d, "QQ:9010", testMilkyOwnerGroupID, "MilkyDismissGroup")
 	defer closeHarness()
@@ -417,6 +421,7 @@ func TestDismissMilkyOwnerRequiresConfirmationBeforeQuit(t *testing.T) {
 func TestDismissMilkyLookupErrorFallsBackToSafetyConfirmation(t *testing.T) {
 	d, _, _, cleanup := newExecuteNewTestDice(t)
 	defer cleanup()
+	t.Parallel()
 	d.ExtList = nil
 
 	session, harness, closeHarness := newMilkyRESTHarness(t, "", "milky lookup failed", testMilkyFallbackGroupQQID, 10020)
@@ -473,6 +478,7 @@ func TestDismissMilkyLookupErrorFallsBackToSafetyConfirmation(t *testing.T) {
 func TestBotByeMilkyOwnerRequiresConfirmationBeforeQuit(t *testing.T) {
 	d, _, _, cleanup := newExecuteNewTestDice(t)
 	defer cleanup()
+	t.Parallel()
 
 	ctx, msg, harness, closeHarness := newMilkyQuitCommandTestContext(t, d, "QQ:9011", testMilkyOwnerGroupID, "MilkyBotByeGroup")
 	defer closeHarness()
@@ -503,6 +509,7 @@ func TestBotByeMilkyOwnerRequiresConfirmationBeforeQuit(t *testing.T) {
 func TestBotExitMilkyOwnerRequiresConfirmationBeforeQuit(t *testing.T) {
 	d, _, _, cleanup := newExecuteNewTestDice(t)
 	defer cleanup()
+	t.Parallel()
 
 	ctx, msg, harness, closeHarness := newMilkyQuitCommandTestContext(t, d, "QQ:9013", testMilkyOwnerGroupID, "MilkyBotExitGroup")
 	defer closeHarness()
@@ -533,6 +540,7 @@ func TestBotExitMilkyOwnerRequiresConfirmationBeforeQuit(t *testing.T) {
 func TestBotQuitMilkyOwnerRequiresConfirmationBeforeQuit(t *testing.T) {
 	d, _, _, cleanup := newExecuteNewTestDice(t)
 	defer cleanup()
+	t.Parallel()
 
 	ctx, msg, harness, closeHarness := newMilkyQuitCommandTestContext(t, d, "QQ:9012", testMilkyOwnerGroupID, "MilkyBotQuitGroup")
 	defer closeHarness()

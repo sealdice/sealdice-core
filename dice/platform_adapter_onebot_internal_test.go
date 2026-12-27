@@ -585,6 +585,7 @@ func TestPureOnebotFriendRequestDuplicateFlagSkippedWithinTTL(t *testing.T) {
 func TestPureOnebotFriendRequestDuplicateFlagAllowedAfterTTL(t *testing.T) {
 	_, pa, em, cleanup := newPureOnebotTestAdapter(t)
 	defer cleanup()
+	t.Parallel()
 
 	pa.friendRequestDedupTTL = time.Second
 
@@ -933,6 +934,7 @@ func TestPureOnebotScheduleLoginInfoRetryRechecksGuardsAfterSleeping(t *testing.
 func TestPureOnebotHandleJoinGroupStoresInviterForSelfJoin(t *testing.T) {
 	d, pa, em, cleanup := newPureOnebotTestAdapter(t)
 	defer cleanup()
+	t.Parallel()
 	d.Config.NoticeIDs = []string{pa.EndPoint.UserID + ":only=group"}
 
 	req := gjson.Parse(`{
@@ -967,6 +969,7 @@ func TestPureOnebotHandleJoinGroupStoresInviterForSelfJoin(t *testing.T) {
 func TestPureOnebotHandleJoinGroupSelfJoinUsesIMSessionNoticeFlow(t *testing.T) {
 	d, pa, em, cleanup := newPureOnebotTestAdapter(t)
 	defer cleanup()
+	t.Parallel()
 
 	core, observed := observer.New(zapcore.InfoLevel)
 	d.Logger = zap.New(core).Sugar()
