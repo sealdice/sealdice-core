@@ -242,6 +242,43 @@ func TestUISettingsEndPasswordlessAccess(t *testing.T) {
 	}
 }
 
+func TestUISettingsFailureKeepsPreviousSettings(t *testing.T) {
+	app, manager := newUIAuthServer(t)
+	manager.UIPasswordHash = "existing"
+	manager.ServeAddress = "127.0.0.1:3211"
+	manager.SetTrayTooltip("old")
+	d := manager.Dice
+	d.CommandPrefix = []string{"."}
+	d.Config.FriendAddComment = "old"
+	// 让通过密码校验的请求在替换配置文件时失败。
+	if err := os.Mkdir("data/dice.yaml", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		hash   string
+		status int
+	}{
+		{"invalid", http.StatusBadRequest},
+		{uiHash(t, "changed"), http.StatusInternalServerError},
+	} {
+		body := fmt.Sprintf(`{"uiPassword":%q,"commandPrefix":["!"],"friendAddComment":"new","serveAddress":":3212","trayTooltip":"new"}`, tc.hash)
+		for _, route := range []struct{ method, path string }{
+			{"POST", "/sd-api/dice/config/set"},
+			{"PUT", "/sd-api/v2/base-setting/value"},
+		} {
+			rec := uiRequest(app, route.method, route.path, body, "old-token")
+			if rec.Code != tc.status {
+				t.Fatalf("%s: status %d, want %d", route.path, rec.Code, tc.status)
+			}
+			if d.Config.FriendAddComment != "old" || len(d.CommandPrefix) != 1 || d.CommandPrefix[0] != "." ||
+				manager.ServeAddress != "127.0.0.1:3211" || manager.GetTrayTooltip() != "old" ||
+				manager.UIPasswordHash != "existing" || !manager.IsUIAuthorized("old-token") {
+				t.Fatalf("%s: rejected update changed settings or credentials", route.path)
+			}
+		}
+	}
+}
+
 func TestUISetupWriteFailureKeepsBackendLocked(t *testing.T) {
 	app, manager := newUIAuthServer(t)
 	if err := os.Mkdir("data/dice.yaml", 0o700); err != nil {

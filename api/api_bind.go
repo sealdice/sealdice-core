@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -215,14 +216,14 @@ func doSignIn(c echo.Context) error {
 	}
 
 	token, err := myDice.Parent.LoginUI(v.Password, v.SetupPassword)
-	switch err {
-	case nil:
+	switch {
+	case err == nil:
 		return c.JSON(http.StatusOK, Response{"token": token})
-	case dice.ErrUISetupRequired:
+	case errors.Is(err, dice.ErrUISetupRequired):
 		return c.JSON(http.StatusForbidden, Response{"err": err.Error()})
-	case dice.ErrUISetupUnavailable:
+	case errors.Is(err, dice.ErrUISetupUnavailable):
 		return c.JSON(http.StatusConflict, Response{"err": err.Error()})
-	case dice.ErrUIPasswordInvalid, dice.ErrUIPasswordMismatch:
+	case errors.Is(err, dice.ErrUIPasswordInvalid), errors.Is(err, dice.ErrUIPasswordMismatch):
 		return c.JSON(http.StatusBadRequest, Response{"err": err.Error()})
 	default:
 		return c.JSON(http.StatusInternalServerError, Response{"err": "登录失败，请检查配置文件能否写入"})

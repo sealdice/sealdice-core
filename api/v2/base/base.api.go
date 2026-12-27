@@ -2,6 +2,7 @@ package base
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"time"
 
@@ -139,16 +140,16 @@ func (s *BaseService) Overview(_ context.Context, req *middleware.UISessionReque
 // Login 用户登录
 func (s *BaseService) Login(_ context.Context, req *LoginReq) (*response.ItemResponse[LoginResponse], error) {
 	token, err := s.dm.LoginUI(req.Body.Password, req.Body.SetupPassword)
-	switch err {
-	case nil:
+	switch {
+	case err == nil:
 		return response.NewItemResponse(LoginResponse{Token: token}), nil
-	case dice.ErrUISetupRequired:
+	case errors.Is(err, dice.ErrUISetupRequired):
 		return nil, huma.Error403Forbidden(err.Error())
-	case dice.ErrUISetupUnavailable:
+	case errors.Is(err, dice.ErrUISetupUnavailable):
 		return nil, huma.Error409Conflict(err.Error())
-	case dice.ErrUIPasswordInvalid:
+	case errors.Is(err, dice.ErrUIPasswordInvalid):
 		return nil, huma.Error400BadRequest(err.Error())
-	case dice.ErrUIPasswordMismatch:
+	case errors.Is(err, dice.ErrUIPasswordMismatch):
 		return nil, huma.Error401Unauthorized(err.Error())
 	default:
 		return nil, huma.Error500InternalServerError("登录失败，请检查配置文件能否写入")

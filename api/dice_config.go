@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -125,8 +126,8 @@ func DiceConfigSet(c echo.Context) error {
 		}
 	}
 
-	trayTooltip := ""
-	trayTooltipModified := false
+	// 先收集候选值，所有校验和 dice.yaml 写入都成功后再修改运行中的骰子。
+	var uiSettings dice.UISettingsPatch
 	if val, ok := jsonMap["trayTooltip"]; ok {
 		value, ok := val.(string)
 		if !ok {
@@ -142,14 +143,15 @@ func DiceConfigSet(c echo.Context) error {
 				"err":    "托盘提示文本前缀不能超过" + strconv.Itoa(dice.MaxTrayTooltipPrefixLength) + "个字符",
 			})
 		}
-		trayTooltip = value
-		trayTooltipModified = true
+		uiSettings.TrayTooltip = &value
 	}
 
+	commandPrefix := myDice.CommandPrefix
 	if val, ok := jsonMap["commandPrefix"]; ok {
-		myDice.CommandPrefix = stringConvert(val)
+		commandPrefix = stringConvert(val)
 	}
 
+	diceMasters := myDice.DiceMasters
 	if val, ok := jsonMap["diceMasters"]; ok {
 		data := stringConvert(val)
 		var masters []string
@@ -164,10 +166,10 @@ func DiceConfigSet(c echo.Context) error {
 
 			masters = append(masters, i)
 		}
-		myDice.DiceMasters = masters
+		diceMasters = masters
 	}
 
-	config := &myDice.Config
+	config := myDice.Config
 	if val, ok := jsonMap["noticeIds"]; ok {
 		rawTargets := stringConvert(val)
 		config.NoticeIDs = make([]string, 0, len(rawTargets))
@@ -338,16 +340,12 @@ func DiceConfigSet(c echo.Context) error {
 		config.AliveNoticeValue = val.(string)
 		aliveNoticeMod = true
 	}
-	if aliveNoticeMod {
-		myDice.ApplyAliveNotice()
-	}
 
+	uiLogLimit := -1
 	if val, ok := jsonMap["UILogLimit"]; ok {
 		val, err := strconv.ParseInt(val.(string), 10, 64)
-		if err == nil {
-			if val >= 0 {
-				myDice.LogWriter.LogLimit = int(val)
-			}
+		if err == nil && val >= 0 {
+			uiLogLimit = int(val)
 		}
 	}
 
@@ -381,6 +379,7 @@ func DiceConfigSet(c echo.Context) error {
 		config.FriendAddComment = strings.TrimSpace(val.(string))
 	}
 
+	extDefaultSettingsModified := false
 	if val, ok := jsonMap["extDefaultSettings"]; ok {
 		data, err := json.Marshal(val)
 		if err == nil {
@@ -388,18 +387,17 @@ func DiceConfigSet(c echo.Context) error {
 			err := json.Unmarshal(data, &items)
 			if err == nil {
 				config.ExtDefaultSettings = items
-				myDice.ApplyExtDefaultSettings()
+				extDefaultSettingsModified = true
 			}
 		}
 	}
 
-	if val, ok := jsonMap["serveAddress"]; ok {
-		if !dm.JustForTest {
-			myDice.Parent.ServeAddress = val.(string)
+	if val, ok := jsonMap["serveAddress"]; ok && !dm.JustForTest {
+		address, ok := val.(string)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, Response{"err": "监听地址必须是字符串"})
 		}
-	}
-	if trayTooltipModified {
-		myDice.Parent.SetTrayTooltip(trayTooltip)
+		uiSettings.ServeAddress = &address
 	}
 
 	// if val, ok := jsonMap["customBotExtraText"]; ok {
@@ -499,25 +497,22 @@ func DiceConfigSet(c echo.Context) error {
 		config.MailSMTP = val.(string)
 	}
 
+	quitInactiveModified := false
 	if val, ok := jsonMap["quitInactiveThreshold"]; ok {
-		set := false
 		switch v := val.(type) {
 		case string:
 			if vv, err := strconv.ParseFloat(v, 64); err == nil {
 				config.QuitInactiveThreshold = time.Duration(float64(24*time.Hour) * vv)
-				set = true
+				quitInactiveModified = true
 			}
 		case float64:
 			config.QuitInactiveThreshold = time.Duration(float64(24*time.Hour) * v)
-			set = true
+			quitInactiveModified = true
 		case int64:
 			config.QuitInactiveThreshold = 24 * time.Hour * time.Duration(v)
-			set = true
+			quitInactiveModified = true
 		default:
 			// ignore
-		}
-		if set {
-			myDice.ResetQuitInactiveCron()
 		}
 	}
 
@@ -548,22 +543,36 @@ func DiceConfigSet(c echo.Context) error {
 		if !ok {
 			return c.JSON(http.StatusBadRequest, Response{"err": dice.ErrUIPasswordInvalid.Error()})
 		}
-		if err := dm.ChangeUIPassword(hash); err != nil {
-			if err == dice.ErrUIPasswordInvalid {
-				return c.JSON(http.StatusBadRequest, Response{"err": err.Error()})
-			}
-			return c.JSON(http.StatusInternalServerError, Response{"err": "保存 UI 密码失败"})
+		uiSettings.PasswordHash = hash
+	}
+	if err := dm.SaveUISettings(uiSettings); err != nil {
+		if errors.Is(err, dice.ErrUIPasswordInvalid) {
+			return c.JSON(http.StatusBadRequest, Response{"err": err.Error()})
 		}
+		return c.JSON(http.StatusInternalServerError, Response{"err": "保存 UI 设置失败"})
 	}
 
-	// 统一标记为修改
+	myDice.Config = config
+	myDice.CommandPrefix = commandPrefix
+	myDice.DiceMasters = diceMasters
+	if uiLogLimit >= 0 && myDice.LogWriter != nil {
+		myDice.LogWriter.LogLimit = uiLogLimit
+	}
+	if aliveNoticeMod {
+		myDice.ApplyAliveNotice()
+	}
+	if extDefaultSettingsModified {
+		myDice.ApplyExtDefaultSettings()
+	}
+	if quitInactiveModified {
+		myDice.ResetQuitInactiveCron()
+	}
 	if randomModeModified {
 		if err := myDice.ActivateDiceRandomMode(); err != nil {
 			myDice.Logger.Warnf("[随机源] 应用管理界面随机模式失败，已使用 PCG 回退: %v", err)
 		}
 	}
 	myDice.MarkModified()
-	myDice.Parent.Save()
 	return c.JSON(http.StatusOK, nil)
 }
 

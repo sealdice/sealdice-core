@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"mime"
 	"net/http"
-	_ "net/http/pprof"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -520,16 +518,6 @@ func main() {
 
 	// darwin 的托盘菜单似乎需要在主线程启动才能工作，调整到这里
 	trayInit(diceManager)
-}
-
-func startPprofServer(addr string) {
-	log.Printf("正在动态启动 pprof 服务，监听端口: %s", addr)
-	go func() {
-		// 使用默认的 DefaultServeMux
-		if err := http.ListenAndServe(addr, nil); err != nil {
-			log.Printf("pprof 服务启动失败: %v", err)
-		}
-	}()
 }
 
 func removeUpdateFiles() {

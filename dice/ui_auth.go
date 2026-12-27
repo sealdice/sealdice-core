@@ -140,22 +140,46 @@ func (dm *DiceManager) LoginUI(hash string, setupPassword bool) (string, error) 
 	return token, nil
 }
 
-// ChangeUIPassword 用于已鉴权的基本设置。留空或回传掩码均表示保留原密码。
-func (dm *DiceManager) ChangeUIPassword(hash string) error {
-	if hash == "" || hash == "------" {
+// UISettingsPatch 包含基本设置中需要一起写入 dice.yaml 的字段。
+type UISettingsPatch struct {
+	PasswordHash string
+	ServeAddress *string
+	TrayTooltip  *string
+}
+
+// SaveUISettings 先保存候选配置，成功后再应用设置并撤销旧会话。
+func (dm *DiceManager) SaveUISettings(patch UISettingsPatch) error {
+	changePassword := patch.PasswordHash != "" && patch.PasswordHash != "------"
+	if !changePassword && patch.ServeAddress == nil && patch.TrayTooltip == nil {
 		return nil
 	}
-	if !dm.validNewUIPassword(hash) {
+	if changePassword && !dm.validNewUIPassword(patch.PasswordHash) {
 		return ErrUIPasswordInvalid
 	}
 	dm.uiAuthMu.Lock()
 	defer dm.uiAuthMu.Unlock()
 	dc := dm.configLocked()
-	dc.UIPasswordHash = hash
-	dc.AccessTokens = []string{}
+	if changePassword {
+		dc.UIPasswordHash = patch.PasswordHash
+		dc.AccessTokens = []string{}
+	}
+	if patch.ServeAddress != nil {
+		dc.ServeAddress = *patch.ServeAddress
+	}
+	if patch.TrayTooltip != nil {
+		dc.TrayTooltip = NormalizeTrayTooltipPrefix(*patch.TrayTooltip)
+	}
 	if err := dc.save(); err != nil {
 		return err
 	}
-	dm.replaceUIPasswordLocked(hash)
+	if patch.ServeAddress != nil {
+		dm.ServeAddress = dc.ServeAddress
+	}
+	if patch.TrayTooltip != nil {
+		dm.SetTrayTooltip(dc.TrayTooltip)
+	}
+	if changePassword {
+		dm.replaceUIPasswordLocked(dc.UIPasswordHash)
+	}
 	return nil
 }
