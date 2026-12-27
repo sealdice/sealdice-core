@@ -678,24 +678,22 @@ func (ctx *MsgContext) setDndReadForVM(rcMode bool) {
 			realVarName = ctx.SystemTemplate.GetAlias(varname)
 		}
 
-		if !skip && rcMode {
+		if !skip && rcMode && curVal.TypeId == ds.VMTypeInt {
 			if isAbilityScores(varname) && vm.Depth() == 0 && vm.UpCtx == nil {
-				if curVal.TypeId == ds.VMTypeInt {
-					score := curVal.MustReadInt()
-					mod := score/2 - 5
-					v := ds.NewIntVal(mod)
-					if detail != nil {
-						detail.Tag = "dnd-rc"
-						scoreText := curVal.ToString()
-						if hasBaseScore && baseScore != score {
-							scoreText = fmt.Sprintf("(%d%+d)", baseScore, score-baseScore)
-						}
-						detail.Text = fmt.Sprintf("%s属性值%s=>调整值%+d", varname, scoreText, mod)
-						detail.Ret = v
+				score := curVal.MustReadInt()
+				mod := score/2 - 5
+				v := ds.NewIntVal(mod)
+				if detail != nil {
+					detail.Tag = "dnd-rc"
+					scoreText := curVal.ToString()
+					if hasBaseScore && baseScore != score {
+						scoreText = fmt.Sprintf("(%d%+d)", baseScore, score-baseScore)
 					}
-					return v
+					detail.Text = fmt.Sprintf("%s属性值%s=>调整值%+d", varname, scoreText, mod)
+					detail.Ret = v
 				}
-			} else if parent := dndAttrParent[realVarName]; parent != "" && curVal.TypeId == ds.VMTypeInt {
+				return v
+			} else if parent := dndAttrParent[realVarName]; parent != "" {
 				base, err := ctx.SystemTemplate.GetRealValue(ctx, parent)
 				v := curVal.MustReadInt()
 				if err == nil {
