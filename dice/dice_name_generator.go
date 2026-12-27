@@ -1,7 +1,7 @@
 package dice
 
 import (
-	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -60,6 +60,18 @@ func (ng *NamesGenerator) Load() {
 	}
 }
 
+// parseNameWeight 只对小数四舍五入，保留整数精度。负数和无效值使用默认权重 1。
+func parseNameWeight(raw string) uint {
+	if strings.Contains(raw, ".") {
+		if w, err := strconv.ParseFloat(raw, 64); err == nil && w >= 0 && w < float64(math.MaxInt) {
+			return uint(math.Round(w))
+		}
+	} else if w, err := strconv.Atoi(raw); err == nil && w >= 0 {
+		return uint(w)
+	}
+	return 1
+}
+
 func (ng *NamesGenerator) NameGenerate(rule string) string {
 	// 规则说明:
 	// 基本形式为 {sheetName:columnName} 例如 {中文:姓氏}
@@ -84,46 +96,27 @@ func (ng *NamesGenerator) NameGenerate(rule string) string {
 		return []string{}
 	}
 
-	getIntList := func(inner string) []int {
-		// TODO: 可在ng加缓存优化速度
-		lst := getList(inner)
-		var result []int
-		for _, i := range lst {
-			weight, err := strconv.Atoi(i)
-			if err != nil {
-				_ = fmt.Errorf("权重转换出错，并非整数: %s, 来自 %s", i, rule)
-				weight = 1
-			}
-			result = append(result, weight)
-		}
-		return result
-	}
-
 	parseWeight := func(inner string) (c *weighted.Chooser[int], restText string, err error) {
 		// TODO: 可加缓存，避免每次解析
 		sp := strings.SplitN(inner, "@", 2)
 		var choices []weighted.Choice[int]
 		if len(sp) > 1 {
 			lst := getList(sp[0])
-			weightLst := getIntList(sp[1])
+			weightLst := getList(sp[1])
 
 			// 取最小的，防止越界
-			length := len(lst)
-			length2 := len(weightLst)
-			if length > length2 {
-				length = length2
-			}
-
-			for index := range length {
-				choices = append(choices, weighted.Choice[int]{Item: index, Weight: uint(weightLst[index])})
+			choices = make([]weighted.Choice[int], min(len(lst), len(weightLst)))
+			for index := range choices {
+				choices[index] = weighted.Choice[int]{Item: index, Weight: parseNameWeight(weightLst[index])}
 			}
 			restText = sp[0]
 		} else {
 			// 这里注意一点，如果遇到 {英文:名字中文#英文:名字.index} 这样的格式，choices会是空的
 			// 但是没关系，因为不需要生成带权随机器
 			lst := getList(inner)
-			for index := range lst {
-				choices = append(choices, weighted.Choice[int]{Item: index, Weight: 1})
+			choices = make([]weighted.Choice[int], len(lst))
+			for index := range choices {
+				choices[index] = weighted.Choice[int]{Item: index, Weight: 1}
 			}
 			restText = inner
 		}
@@ -160,16 +153,12 @@ func (ng *NamesGenerator) NameGenerate(rule string) string {
 	var result strings.Builder
 	lastLeft := 0
 	for _, i := range re.FindAllStringIndex(rule, -1) {
-		var c *weighted.Chooser[int]
-		var err error
-		inner := rule[i[0]+1 : i[1]-1]
-		result.WriteString(rule[lastLeft:i[0]])
-		c, inner, err = parseWeight(inner)
+		c, inner, err := parseWeight(rule[i[0]+1 : i[1]-1])
 		if err != nil {
-			result.WriteString("<语句错误>")
-		} else {
-			result.WriteString(parseInner(inner, c))
+			return "<语句错误>"
 		}
+		result.WriteString(rule[lastLeft:i[0]])
+		result.WriteString(parseInner(inner, c))
 		lastLeft = i[1]
 	}
 
