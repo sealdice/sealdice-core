@@ -42,15 +42,20 @@ func TestNameGenerateDecimalWeights(t *testing.T) {
 		"s": {
 			"name":   {"甲", "乙"},
 			"alias":  {"A", "B"},
+			"given":  {"明"},
 			"weight": {"0.4", "0.5"},
 		},
 	}}
-	const rule = "{s:name@s:weight}{s:alias#s:name.index}"
-	if got := ng.NameGenerate(rule); got != "乙B" {
+	const weightedName = "{s:name@s:weight}"
+	const withAlias = weightedName + "{s:alias#s:name.index}"
+	if got := ng.NameGenerate(withAlias); got != "乙B" {
 		t.Fatalf("NameGenerate() = %q, want 乙B", got)
 	}
+
 	ng.NamesInfo["s"]["weight"] = []string{"0.1", "0.2"}
-	if got := ng.NameGenerate("{s:name@s:weight}"); got != "<语句错误>" {
-		t.Fatalf("all weights round to zero: got %q, want <语句错误>", got)
+	for _, rule := range []string{weightedName, withAlias, weightedName + "{s:given}", "{s:given}" + weightedName} {
+		if got := ng.NameGenerate(rule); got != "<语句错误>" {
+			t.Errorf("NameGenerate(%q) = %q, want <语句错误>", rule, got)
+		}
 	}
 }

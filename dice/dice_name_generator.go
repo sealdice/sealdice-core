@@ -153,16 +153,12 @@ func (ng *NamesGenerator) NameGenerate(rule string) string {
 	var result strings.Builder
 	lastLeft := 0
 	for _, i := range re.FindAllStringIndex(rule, -1) {
-		var c *weighted.Chooser[int]
-		var err error
-		inner := rule[i[0]+1 : i[1]-1]
-		result.WriteString(rule[lastLeft:i[0]])
-		c, inner, err = parseWeight(inner)
+		c, inner, err := parseWeight(rule[i[0]+1 : i[1]-1])
 		if err != nil {
-			result.WriteString("<语句错误>")
-		} else {
-			result.WriteString(parseInner(inner, c))
+			return "<语句错误>"
 		}
+		result.WriteString(rule[lastLeft:i[0]])
+		result.WriteString(parseInner(inner, c))
 		lastLeft = i[1]
 	}
 
