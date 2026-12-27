@@ -647,12 +647,15 @@ func (ctx *MsgContext) setDndReadForVM(rcMode bool) {
 			working, _ = tryLoadByBuff(ctx, varname, working, true, detail)
 		}
 
+		var baseScore ds.IntType
+		var hasBaseScore bool
 		doComputeWrapped := func(val *ds.VMValue) *ds.VMValue {
 			value := doCompute(val)
 			if value == nil {
 				return nil
 			}
 			if loadBuff {
+				baseScore, hasBaseScore = value.ReadInt()
 				value, _ = tryLoadByBuff(ctx, varname, value, false, detail)
 			}
 			return value
@@ -675,19 +678,22 @@ func (ctx *MsgContext) setDndReadForVM(rcMode bool) {
 			realVarName = ctx.SystemTemplate.GetAlias(varname)
 		}
 
-		if !skip && rcMode {
+		if !skip && rcMode && curVal.TypeId == ds.VMTypeInt {
 			if isAbilityScores(varname) && vm.Depth() == 0 && vm.UpCtx == nil {
-				if curVal.TypeId == ds.VMTypeInt {
-					mod := curVal.MustReadInt()/2 - 5
-					v := ds.NewIntVal(mod)
-					if detail != nil {
-						detail.Tag = "dnd-rc"
-						detail.Text = fmt.Sprintf("%s调整值%d", varname, mod)
-						detail.Ret = v
+				score := curVal.MustReadInt()
+				mod := score/2 - 5
+				v := ds.NewIntVal(mod)
+				if detail != nil {
+					detail.Tag = "dnd-rc"
+					scoreText := curVal.ToString()
+					if hasBaseScore && baseScore != score {
+						scoreText = fmt.Sprintf("(%d%+d)", baseScore, score-baseScore)
 					}
-					return v
+					detail.Text = fmt.Sprintf("%s属性值%s=>调整值%+d", varname, scoreText, mod)
+					detail.Ret = v
 				}
-			} else if parent := dndAttrParent[realVarName]; parent != "" && curVal.TypeId == ds.VMTypeInt {
+				return v
+			} else if parent := dndAttrParent[realVarName]; parent != "" {
 				base, err := ctx.SystemTemplate.GetRealValue(ctx, parent)
 				v := curVal.MustReadInt()
 				if err == nil {
