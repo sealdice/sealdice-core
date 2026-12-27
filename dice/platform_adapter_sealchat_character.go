@@ -76,14 +76,18 @@ func (pa *PlatformAdapterSealChat) resolveSealChatCharacterTarget(d *Dice, group
 			Nickname: "SealChat User",
 		},
 	}
-	if attrs != nil && strings.TrimSpace(attrs.Name) != "" {
-		msg.Sender.Nickname = attrs.Name
+	var attrsName, attrsSheetType string
+	if attrs != nil {
+		attrsName, attrsSheetType = attrs.GetMeta()
+	}
+	if strings.TrimSpace(attrsName) != "" {
+		msg.Sender.Nickname = attrsName
 	}
 
 	ctx := CreateTempCtx(pa.EndPoint, msg)
 	tmpl := ctx.Group.GetCharTemplate(d)
-	if attrs != nil && strings.TrimSpace(attrs.SheetType) != "" {
-		if cardTmpl, ok := d.GameSystemMap.Load(attrs.SheetType); ok && cardTmpl != nil {
+	if strings.TrimSpace(attrsSheetType) != "" {
+		if cardTmpl, ok := d.GameSystemMap.Load(attrsSheetType); ok && cardTmpl != nil {
 			tmpl = cardTmpl
 		}
 	}
@@ -437,12 +441,13 @@ func (pa *PlatformAdapterSealChat) handleCharacterGet(msg satori.ScApiMsgPayload
 	}
 	attrs := target.Attrs
 	attrsData := buildSealChatCharacterOutputAttrs(target)
+	attrsName, attrsSheetType := attrs.GetMeta()
 
 	pa.sendApiResponse(msg.Echo, map[string]any{
 		"ok":   true,
 		"data": attrsData,
-		"name": attrs.Name,
-		"type": attrs.SheetType,
+		"name": attrsName,
+		"type": attrsSheetType,
 	})
 }
 
@@ -683,8 +688,7 @@ func (pa *PlatformAdapterSealChat) handleCharacterSet(msg satori.ScApiMsgPayload
 
 	// 更新名称（如果提供）
 	if hasName && nameData != "" {
-		attrs.Name = nameData
-		attrs.SetModified()
+		attrs.SetName(nameData)
 	}
 
 	pa.sendApiResponse(msg.Echo, map[string]any{"ok": true})
@@ -858,9 +862,11 @@ func (pa *PlatformAdapterSealChat) handleCharacterSave(msg satori.ScApiMsgPayloa
 		return
 	}
 
+	curName, curSheetType := currentAttrs.GetMeta()
+
 	// 如果未提供 name，使用当前角色名
 	if name == "" {
-		name = currentAttrs.Name
+		name = curName
 	}
 	if name == "" {
 		pa.sendApiResponse(msg.Echo, map[string]any{"ok": false, "error": "name is required"})
@@ -869,7 +875,7 @@ func (pa *PlatformAdapterSealChat) handleCharacterSave(msg satori.ScApiMsgPayloa
 
 	// 默认 sheet_type
 	if sheetType == "" {
-		sheetType = currentAttrs.SheetType
+		sheetType = curSheetType
 	}
 	if sheetType == "" {
 		sheetType = "coc7"
@@ -900,8 +906,7 @@ func (pa *PlatformAdapterSealChat) handleCharacterSave(msg satori.ScApiMsgPayloa
 			newAttrs.Store(key, value)
 			return true
 		})
-		newAttrs.Name = name
-		newAttrs.SheetType = sheetType
+		newAttrs.SetMeta(name, sheetType)
 	} else {
 		// 已存在，检查是否被绑定
 		bindingGroups := d.AttrsManager.CharGetBindingGroupIdList(existingId)
@@ -931,9 +936,7 @@ func (pa *PlatformAdapterSealChat) handleCharacterSave(msg satori.ScApiMsgPayloa
 			return true
 		})
 		// 同步 Name 和 SheetType
-		existingAttrs.Name = name
-		existingAttrs.SheetType = sheetType
-		existingAttrs.SetModified()
+		existingAttrs.SetMeta(name, sheetType)
 	}
 
 	pa.sendApiResponse(msg.Echo, map[string]any{
@@ -1001,7 +1004,7 @@ func (pa *PlatformAdapterSealChat) handleCharacterTag(msg satori.ScApiMsgPayload
 		currentAttrs, _ := d.AttrsManager.LoadById(currentBindingId)
 		var unboundName string
 		if currentAttrs != nil {
-			unboundName = currentAttrs.Name
+			unboundName = currentAttrs.GetName()
 		}
 
 		// 解绑（绑定空字符串）
@@ -1052,7 +1055,7 @@ func (pa *PlatformAdapterSealChat) handleCharacterUntagAll(msg satori.ScApiMsgPa
 			if charId != "" {
 				attrs, _ := d.AttrsManager.LoadById(charId)
 				if attrs != nil {
-					charName = attrs.Name
+					charName = attrs.GetName()
 				}
 			}
 		}
@@ -1132,15 +1135,14 @@ func (pa *PlatformAdapterSealChat) handleCharacterLoad(msg satori.ScApiMsgPayloa
 		targetAttrs.Store(key, value)
 		return true
 	})
-	targetAttrs.Name = sourceAttrs.Name
-	targetAttrs.SheetType = sourceAttrs.SheetType
-	targetAttrs.SetModified()
+	srcName, srcSheetType := sourceAttrs.GetMeta()
+	targetAttrs.SetMeta(srcName, srcSheetType)
 
 	pa.sendApiResponse(msg.Echo, map[string]any{
 		"ok":         true,
 		"id":         charId,
 		"name":       charName,
-		"sheet_type": sourceAttrs.SheetType,
+		"sheet_type": srcSheetType,
 	})
 }
 

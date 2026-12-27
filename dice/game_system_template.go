@@ -196,7 +196,8 @@ func (ctx *MsgContext) syncAttrsForTemplate(attrs *AttributesItem, tmpl *GameSys
 	}
 	// 这里只在“模板已经确定、并且马上要按这个模板读取”时做一次同步，
 	// 避免在 LoadByCtx 阶段过早修改卡片数据。
-	if attrs.SheetType == "" || attrs.SheetType != tmpl.Name {
+	sheetType := attrs.GetSheetType()
+	if sheetType == "" || sheetType != tmpl.Name {
 		return
 	}
 

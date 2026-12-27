@@ -335,10 +335,7 @@ func (m *officialQQIdentityMigration) syncCharacterCache(d *Dice, operator engin
 			return err
 		}
 		for _, row := range rows {
-			if item, ok := d.AttrsManager.m.Load(row.Id); ok && item != nil {
-				item.Name = row.Name
-				item.IsSaved = true
-			}
+			d.AttrsManager.SyncCachedCharacterName(row.Id, row.Name)
 		}
 		return nil
 	})
@@ -1278,28 +1275,9 @@ func (m *officialQQIdentityMigration) migrateMemory(d *Dice) {
 	}
 
 	if d.AttrsManager != nil {
-		type attrsEntry struct {
-			old  string
-			item *AttributesItem
-		}
-		var entries []attrsEntry
-		d.AttrsManager.m.Range(func(id string, item *AttributesItem) bool {
-			if newName, ok := m.characterNames[id]; ok && item != nil {
-				item.Name = newName
-				item.IsSaved = true
-			}
-			newID := m.migrateAttrsID(id, "group_user")
-			if newID != id {
-				entries = append(entries, attrsEntry{old: id, item: item})
-			}
-			return true
+		d.AttrsManager.MigrateCachedEntries(m.characterNames, func(id string) string {
+			return m.migrateAttrsID(id, "group_user")
 		})
-		for _, entry := range entries {
-			newID := m.migrateAttrsID(entry.old, "group_user")
-			d.AttrsManager.m.Delete(entry.old)
-			entry.item.ID = newID
-			d.AttrsManager.m.Store(newID, entry.item)
-		}
 	}
 
 	if d.Config.BanList != nil && d.Config.BanList.Map != nil {
