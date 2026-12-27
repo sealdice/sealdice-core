@@ -156,7 +156,7 @@ const searchResults = computed(() =>
 const currentValue = computed(() => draft.currentValue.value);
 const initialValue = computed(() => draft.initialValue.value);
 const pageBusy = computed(() => valueQuery.isFetching.value);
-const isContainerMode = computed(() => overview.value?.runtime.containerMode === true);
+const isContainerMode = computed(() => overview.value?.runtime?.containerMode === true);
 
 const { saveMutation, mailTestMutation, upgradeMutation } = useBaseSettingMutations(message);
 

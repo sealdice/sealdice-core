@@ -28,7 +28,7 @@ func TestStorePackageInfoListAllowsMultipleVersionsOfSamePackage(t *testing.T) {
 	defer server.Close()
 
 	token := "test-token"
-	manager := &dice.DiceManager{}
+	manager := &dice.DiceManager{UIPasswordHash: "configured"}
 	manager.AccessTokens.Store(token, true)
 	testDice := &dice.Dice{
 		Parent: manager,

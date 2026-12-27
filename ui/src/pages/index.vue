@@ -229,7 +229,7 @@ const groupSummaryQuery = useQuery({
 });
 
 const overview = computed(() => overviewQuery.data.value?.item);
-const memoryUsed = computed(() => overview.value?.memory.usedSys ?? 0);
+const memoryUsed = computed(() => overview.value?.memory?.usedSys ?? 0);
 const groupSummary = computed(() => groupSummaryQuery.data.value);
 const runtimeSummary = computed(() =>
   formatRuntimeSummary(overview.value?.runtime, { withMode: true })
@@ -239,7 +239,7 @@ const hasNewVersion = computed(() => {
   if (!version) return false;
   return version.code < version.latestCode;
 });
-const isContainerMode = computed(() => overview.value?.runtime.containerMode === true);
+const isContainerMode = computed(() => overview.value?.runtime?.containerMode === true);
 
 const displayReverse = ref(true);
 const autoRefresh = ref(true);

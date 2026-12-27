@@ -43,8 +43,19 @@ func TokenFromEchoContext(c echo.Context) string {
 	return TokenFromHTTPRequest(c.Request())
 }
 
+// UISessionRequest 用于按登录状态返回不同内容或需要跟踪令牌失效的接口。
+type UISessionRequest struct {
+	Token string `json:"-"`
+}
+
+func (r *UISessionRequest) Resolve(ctx huma.Context) []error {
+	ctx.SetHeader("Cache-Control", "no-store")
+	r.Token = TokenFromHumaContext(ctx)
+	return nil
+}
+
 func IsAuthorized(d *dice.Dice, token string) bool {
-	return d != nil && d.Parent != nil && d.Parent.AccessTokens.Exists(token)
+	return d != nil && d.Parent != nil && d.Parent.IsUIAuthorized(token)
 }
 
 // EchoAuthMiddleware 是给非 huma 的原始 Echo 路由（如 tus 上传网关）用的鉴权中间件，

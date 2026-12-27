@@ -36,7 +36,7 @@ func DiceConfig(c echo.Context) error {
 	}
 
 	password := ""
-	if myDice.Parent.UIPasswordHash != "" {
+	if myDice.Parent.UILoginMode() == dice.UILoginPassword {
 		password = "------"
 	}
 
@@ -381,14 +381,6 @@ func DiceConfigSet(c echo.Context) error {
 		config.FriendAddComment = strings.TrimSpace(val.(string))
 	}
 
-	if val, ok := jsonMap["uiPassword"]; ok {
-		if !dm.JustForTest {
-			myDice.Parent.UIPasswordHash = val.(string)
-			// 清空所有现有的访问令牌，强制重新登录
-			myDice.Parent.AccessTokens = dice.SyncMap[string, bool]{}
-		}
-	}
-
 	if val, ok := jsonMap["extDefaultSettings"]; ok {
 		data, err := json.Marshal(val)
 		if err == nil {
@@ -548,6 +540,19 @@ func DiceConfigSet(c echo.Context) error {
 			if vv := int64(v); vv > 0 {
 				config.QuitInactiveBatchWait = vv
 			}
+		}
+	}
+
+	if val, ok := jsonMap["uiPassword"]; ok && !dm.JustForTest {
+		hash, ok := val.(string)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, Response{"err": dice.ErrUIPasswordInvalid.Error()})
+		}
+		if err := dm.ChangeUIPassword(hash); err != nil {
+			if err == dice.ErrUIPasswordInvalid {
+				return c.JSON(http.StatusBadRequest, Response{"err": err.Error()})
+			}
+			return c.JSON(http.StatusInternalServerError, Response{"err": "保存 UI 密码失败"})
 		}
 	}
 

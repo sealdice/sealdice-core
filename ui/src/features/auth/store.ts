@@ -1,5 +1,5 @@
-import { defineStore } from 'pinia';
-import { computed, shallowRef } from 'vue';
+import {defineStore} from 'pinia';
+import {computed, shallowRef} from 'vue';
 
 const accessTokenStorageKey = 'token';
 const storage = typeof window === 'undefined' ? undefined : window.localStorage;
@@ -25,7 +25,8 @@ function writeTokenToStorage(token: string): void {
 }
 
 export const useAuthStore = defineStore('auth', () => {
-  const token = shallowRef(readTokenFromStorage());
+  // 确认登录方式并验证持久化令牌后，才能让管理页面和实时通道使用它。
+  const token = shallowRef('');
   const isInitializing = shallowRef(true);
   const hasAccessToken = computed(() => token.value !== '');
   const needsUnlock = computed(() => !isInitializing.value && !hasAccessToken.value);
@@ -53,6 +54,7 @@ export const useAuthStore = defineStore('auth', () => {
     isInitializing,
     hasAccessToken,
     needsUnlock,
+    readTokenFromStorage,
     currentAccessToken,
     setAccessToken,
     clearAccessToken,

@@ -124,7 +124,7 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 
 func (s *Service) buildValue() BaseSettingValueResp {
 	password := ""
-	if s.dice.Parent.UIPasswordHash != "" {
+	if s.dm.UILoginMode() == dice.UILoginPassword {
 		password = uiPasswordMasked
 	}
 	s.dice.UnlockCodeUpdate(false)
@@ -393,6 +393,14 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 		config.DiceRandomMode = string(mode)
 	}
 
+	if patch.UIPassword != nil {
+		if err := s.dm.ChangeUIPassword(*patch.UIPassword); err != nil {
+			if err == dice.ErrUIPasswordInvalid {
+				return huma.Error400BadRequest(err.Error())
+			}
+			return huma.Error500InternalServerError("保存 UI 密码失败")
+		}
+	}
 	s.dice.Config = config
 	if patch.CommandPrefix != nil {
 		s.dice.CommandPrefix = nonEmptyStrings(*patch.CommandPrefix)
@@ -412,10 +420,6 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 		s.dm.SetTrayTooltip(trayTooltip)
 	}
 	setIfProvided(&s.dm.ServeAddress, patch.ServeAddress)
-	if patch.UIPassword != nil && *patch.UIPassword != "" && *patch.UIPassword != uiPasswordMasked {
-		s.dm.UIPasswordHash = *patch.UIPassword
-		s.dm.AccessTokens = dice.SyncMap[string, bool]{}
-	}
 	if patch.DiceRandomMode != nil || patch.DiceRandomGMEnabled != nil {
 		if err := s.dice.ActivateDiceRandomMode(); err != nil && s.dice.Logger != nil {
 			s.dice.Logger.Warnf("[随机源] 应用管理界面随机模式失败，已使用 PCG 回退: %v", err)

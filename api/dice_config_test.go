@@ -28,8 +28,9 @@ func TestDiceConfigSetAcceptsCRNGRandomMode(t *testing.T) {
 		Logger:     zap.NewNop().Sugar(),
 	}
 	manager := &dice.DiceManager{
-		Dice:        testDice,
-		JustForTest: true,
+		UIPasswordHash: "configured",
+		Dice:           testDice,
+		JustForTest:    true,
 	}
 	token := "test-token"
 	manager.AccessTokens.Store(token, true)

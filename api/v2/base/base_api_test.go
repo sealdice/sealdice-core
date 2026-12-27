@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	base "sealdice-core/api/v2/base"
+	"sealdice-core/api/v2/middleware"
 	"sealdice-core/dice"
 	"sealdice-core/model/common/request"
 )
@@ -12,6 +13,7 @@ import (
 func TestOverviewIncludesSplitBaseInfoFields(t *testing.T) {
 	dm := &dice.DiceManager{
 		UIPasswordSalt: "salt-value",
+		UIPasswordHash: "configured",
 		JustForTest:    true,
 		ContainerMode:  true,
 		Dice:           &dice.Dice{Parent: nil},
@@ -20,7 +22,8 @@ func TestOverviewIncludesSplitBaseInfoFields(t *testing.T) {
 	dm.Dice = d
 
 	svc := base.NewBaseService(dm)
-	resp, err := svc.Overview(t.Context(), &request.Empty{})
+	dm.AccessTokens.Store("test-token", true)
+	resp, err := svc.Overview(t.Context(), &middleware.UISessionRequest{Token: "test-token"})
 	if err != nil {
 		t.Fatalf("Overview returned error: %v", err)
 	}
@@ -68,22 +71,23 @@ func TestLoginSaltReturnsManagerSalt(t *testing.T) {
 }
 
 func TestHealthIncludesInitializedFlag(t *testing.T) {
-	dm := &dice.DiceManager{JustForTest: true}
+	dm := &dice.DiceManager{JustForTest: true, UIPasswordHash: "configured"}
+	dm.AccessTokens.Store("test-token", true)
 	d := &dice.Dice{Parent: dm}
 	dm.Dice = d
 
 	svc := base.NewBaseService(dm)
-	resp, err := svc.Health(t.Context(), &request.Empty{})
+	resp, err := svc.Health(t.Context(), &middleware.UISessionRequest{Token: "test-token"})
 	if err != nil {
 		t.Fatalf("health returned error: %v", err)
 	}
 	if resp.Body.Item.Status != "ok" {
 		t.Fatalf("Status = %q, want ok", resp.Body.Item.Status)
 	}
-	if !resp.Body.Item.TestMode {
+	if resp.Body.Item.TestMode == nil || !*resp.Body.Item.TestMode {
 		t.Fatalf("TestMode = false, want true")
 	}
-	if !resp.Body.Item.Initialized {
+	if resp.Body.Item.Initialized == nil || !*resp.Body.Item.Initialized {
 		t.Fatalf("Initialized = false, want true")
 	}
 }

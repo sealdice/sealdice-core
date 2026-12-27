@@ -9,7 +9,7 @@
       <n-modal-provider>
         <n-dialog-provider>
           <n-loading-bar-provider>
-            <RouterView v-slot="{ Component, route }">
+            <RouterView v-if="hasAccessToken && !isInitializing" v-slot="{ Component, route }">
               <AppTestModeFrame
                 :active="testMode.isTestMode.value"
                 :banner-text="testMode.bannerText.value"
@@ -31,7 +31,7 @@
                 </AppShell>
               </AppTestModeFrame>
             </RouterView>
-            <AppUnlockDialog />
+            <AppUnlockDialog v-else />
             <AppUpdatePrompt />
           </n-loading-bar-provider>
         </n-dialog-provider>
@@ -54,7 +54,7 @@ import {
   getAppShellContentMode,
   getAppShellContainerMode,
 } from './components/app-shell/appShellLayout';
-import { useAuthSession } from './features/auth/useAuthSession';
+import { useAuthStore } from './features/auth/store';
 import { useRealtimeClientStore } from './features/realtime/store';
 import { useTestMode } from './features/testMode/state';
 import { storeToRefs } from 'pinia';
@@ -65,14 +65,13 @@ const { resolvedTheme, themeOverrides } = storeToRefs(useThemeStore());
 
 const activeTheme = computed(() => (resolvedTheme.value === 'dark' ? darkTheme : lightTheme));
 const testMode = useTestMode();
-const authSession = useAuthSession();
+const { hasAccessToken, isInitializing } = storeToRefs(useAuthStore());
 
 // 全局 provider 只接收最终主题对象。颜色计算集中在 features/theme，
 // 避免根组件和业务页面各自维护一套主色、状态色和暗色覆盖。
 
 // 实时通道是全局单例：App 挂载后根据 token 自动连接，业务模块只订阅事件。
 // 这样首页日志、连接管理等页面可以共享同一条 SSE 连接。
-void authSession.tryDefaultSignin();
 useRealtimeClientStore().ensureInitialized();
 </script>
 

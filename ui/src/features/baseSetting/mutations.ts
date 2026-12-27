@@ -1,14 +1,14 @@
-import { useMutation } from '@tanstack/vue-query';
-import type { MessageApi } from 'naive-ui';
-import type { BaseSettingPatch } from '@/api';
+import {useMutation} from '@tanstack/vue-query';
+import type {MessageApi} from 'naive-ui';
+import type {BaseSettingPatch} from '@/api';
 import {
   getSdApiV2BaseLoginSalt,
   postSdApiV2BaseSettingMailTest,
   postSdApiV2BaseSettingUpgrade,
   putSdApiV2BaseSettingValue,
 } from '@/api';
-import { passwordHash } from '@/features/auth/crypto';
-import { notifyError } from '@/features/feedback/notifyError';
+import {passwordHash} from '@/features/auth/crypto';
+import {notifyError} from '@/features/feedback/notifyError';
 
 const uiPasswordMasked = '------';
 const mailPasswordMasked = '******';
@@ -17,7 +17,7 @@ export async function saveBaseSettingValue(payload: BaseSettingPatch) {
   const body = { ...payload };
   if (
     typeof body.uiPassword === 'string' &&
-    body.uiPassword !== '' &&
+    body.uiPassword.trim() !== '' &&
     body.uiPassword !== uiPasswordMasked
   ) {
     const salt = await getSdApiV2BaseLoginSalt({ throwOnError: true });

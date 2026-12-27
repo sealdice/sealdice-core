@@ -1,13 +1,14 @@
 package base
 
 type LoginRequest struct {
-	Password string `json:"password"`
+	Password      string `json:"password" doc:"UI 密码摘要"`
+	SetupPassword bool   `json:"setupPassword,omitempty" doc:"仅首次设置密码时传 true"`
 }
 
 type HealthData struct {
 	Status      string `json:"status" example:"ok" doc:"系统状态"`
-	TestMode    bool   `json:"testMode" example:"false" doc:"是否为测试模式"`
-	Initialized bool   `json:"initialized" example:"true" doc:"骰子实例是否已初始化"`
+	TestMode    *bool  `json:"testMode,omitempty" example:"false" doc:"是否为测试模式"`
+	Initialized *bool  `json:"initialized,omitempty" example:"true" doc:"骰子实例是否已初始化"`
 }
 
 type NetworkHealthTarget struct {
@@ -31,6 +32,7 @@ type LoginResponse struct {
 
 type LoginSaltResponse struct {
 	Salt string `json:"salt"`
+	Mode string `json:"mode" enum:"setup,password,passwordless" doc:"首次设置密码、密码登录或免密登录"`
 }
 
 type VersionDetail struct {
@@ -66,14 +68,14 @@ type MemoryInfo struct {
 }
 
 type OverviewData struct {
-	AppName string `json:"appName"`
+	AppName string `json:"appName,omitempty"`
 	// AppChannel 发布渠道，取值 stable/dev/self-built/unknown。
 	// 由构建声明的渠道与官方构建校验结果共同得出，不等于构建注入的 APP_CHANNEL。
-	AppChannel string      `json:"appChannel" enum:"stable,dev,self-built,unknown" doc:"发布渠道"`
-	ExtraTitle string      `json:"extraTitle"`
-	Version    VersionInfo `json:"version"`
-	Runtime    RuntimeInfo `json:"runtime"`
-	Memory     MemoryInfo  `json:"memory"`
+	AppChannel string       `json:"appChannel,omitempty" enum:"stable,dev,self-built,unknown" doc:"发布渠道"`
+	ExtraTitle string       `json:"extraTitle" doc:"骰子名称"`
+	Version    *VersionInfo `json:"version,omitempty"`
+	Runtime    *RuntimeInfo `json:"runtime,omitempty"`
+	Memory     *MemoryInfo  `json:"memory,omitempty"`
 }
 
 type LoginReq struct {

@@ -18,11 +18,11 @@
           {{ channelText }}
         </n-tag>
         <span class="header-overflow__version-text">
-          {{ overview?.version.simple ?? '-' }}
+          {{ overview?.version?.simple ?? '-' }}
         </span>
       </div>
       <n-text v-if="hasNewVersion" depth="3" class="header-overflow__update">
-        新版本 {{ overview?.version.latest }}
+        新版本 {{ overview?.version?.latest }}
       </n-text>
     </div>
   </n-popover>
