@@ -77,7 +77,13 @@ export function setupApiClient(onGlobalError?: GlobalApiFeedback): () => void {
         clearSession();
         markApiErrorHandled(apiError); // 解锁弹窗已接管重新登录，页面无需再提示。
       }
-      if (!auth.isInitializing && needsGlobalApiFeedback(apiError) && feedback) {
+      // 登录和首次设密在表单内处理错误，失效会话的迟到响应也不能弹出离线对话框。
+      if (
+        auth.hasAccessToken &&
+        !auth.isInitializing &&
+        needsGlobalApiFeedback(apiError) &&
+        feedback
+      ) {
         feedback(apiError);
         markApiErrorHandled(apiError);
       }
@@ -101,7 +107,7 @@ export function reportNetworkError(): void {
 function getRequestPathname(config?: AxiosRequestConfig): string {
   const url = config?.url ?? '';
   try {
-    return new URL(url, config?.baseURL ?? getApiBaseUrl()).pathname;
+    return new URL(url, config?.baseURL || getApiBaseUrl()).pathname;
   } catch {
     return url.startsWith('/') ? url : `/${url}`;
   }

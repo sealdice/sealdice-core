@@ -1,14 +1,13 @@
 package basesetting_test
 
 import (
-	"net/http"
-	"net/http/httptest"
-	"strings"
-
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -56,9 +55,10 @@ func (o *testDatabaseOperator) Close() {
 
 func newTestBaseSettingService(t *testing.T) (*Service, *dice.Dice) {
 	t.Helper()
-	t.Chdir(t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
 
-	dataDir := t.TempDir()
+	dataDir := filepath.Join(root, "data", "default")
 	if err := os.MkdirAll(filepath.Join(dataDir, "configs"), 0o755); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
 	}

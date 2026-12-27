@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -32,12 +31,6 @@ func Error(c *echo.Context, errMsg string, res Response) error {
 	return (*c).JSON(http.StatusOK, res)
 }
 
-func Int64ToBytes(i int64) []byte {
-	buf := make([]byte, 8)
-	binary.BigEndian.PutUint64(buf, uint64(i))
-	return buf
-}
-
 func doAuth(c echo.Context) bool {
 	if myDice == nil || myDice.Parent == nil {
 		return false
@@ -46,11 +39,7 @@ func doAuth(c echo.Context) bool {
 	if token == "" {
 		token = c.QueryParam("token")
 	}
-	if token == "" {
-		return false
-	}
-	allowed, exists := myDice.Parent.AccessTokens.Load(token)
-	return exists && allowed
+	return myDice.Parent.IsUIAuthorized(token)
 }
 
 func GetHexData(c echo.Context, method string, name string) (value []byte, finished bool) {

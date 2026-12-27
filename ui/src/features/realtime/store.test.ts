@@ -4,6 +4,7 @@ import { useAuthStore } from '@/features/auth/store';
 import { appPinia } from '@/pinia';
 import { useRealtimeClientStore } from './store';
 import { SSERequest } from './sseTestUtils';
+
 const auth = useAuthStore(appPinia);
 const { clearAccessToken, setAccessToken, finishInitialization: finishAuthInitialization } = auth;
 
@@ -51,6 +52,26 @@ describe('realtime client store', () => {
     clearAccessToken();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('设密和解锁期间不发起心跳，登录后才开始轮询和 SSE', async () => {
+    vi.useFakeTimers();
+    const store = useRealtimeClientStore(appPinia);
+    store.ensureInitialized();
+    finishAuthInitialization();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sseRequests).toHaveLength(0);
+    expect(pollFetch).not.toHaveBeenCalled();
+
+    setAccessToken('after-setup');
+    await nextTick();
+    expect(sseRequests).toHaveLength(1);
+    expect(pollFetch).toHaveBeenCalledOnce();
+    clearAccessToken();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sseRequests[0]!.signal.aborted).toBe(true);
+    expect(sseRequests).toHaveLength(1);
+    expect(pollFetch).toHaveBeenCalledOnce();
   });
 
   it('释放 store 时关闭 SSE，之后的令牌变化不会重新连接', async () => {

@@ -38,7 +38,7 @@ func InitV2Router(api huma.API, dm *dice.DiceManager) *realtime.Server {
 		return grp
 	}
 
-	// Login/bootstrap is public; network diagnostics only require authentication.
+	// Public bootstrap responses omit runtime details until authenticated.
 	baseService := base.NewBaseService(dm)
 	baseService.RegisterRoutes(groupFor("base"))
 	baseService.RegisterProtectedRoutes(groupFor("base", auth))

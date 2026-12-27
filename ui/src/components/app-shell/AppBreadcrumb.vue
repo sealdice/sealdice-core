@@ -61,9 +61,9 @@
           >
             {{ channelText }}
           </n-tag>
-          <span class="version-text">{{ overview?.version.simple ?? '-' }}</span>
+          <span class="version-text">{{ overview?.version?.simple ?? '-' }}</span>
           <span v-if="hasNewVersion" class="new-version">
-            新版本 {{ overview?.version.latest }}
+            新版本 {{ overview?.version?.latest }}
           </span>
         </div>
         <AppHeaderOverflowMenu v-if="isCompactMode" />

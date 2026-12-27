@@ -24,6 +24,7 @@ func TestSaveConfigHTTPAcceptsLargeBodyAndEnforcesAuthorization(t *testing.T) {
 	grp := huma.NewGroup(api, "/reply")
 	grp.UseMiddleware(middleware.WriteProtectedMiddleware(api, svc.Dice()))
 	svc.RegisterProtectedRoutes(grp)
+	svc.Dice().Parent.UIPasswordHash = "configured"
 	svc.Dice().Parent.AccessTokens.Store("test-token", true)
 	body, err := json.Marshal(customreply.SaveBody{ReplyConfig: dice.ReplyConfig{
 		Enable: true, Filename: "reply.yaml", Desc: strings.Repeat("x", 2<<20),

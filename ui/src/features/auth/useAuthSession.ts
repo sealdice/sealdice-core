@@ -1,102 +1,93 @@
-import { computed } from 'vue';
-import { useMutation, useQueryClient } from '@tanstack/vue-query';
+import { computed, ref, shallowRef } from 'vue';
+import { useQueryClient } from '@tanstack/vue-query';
 import {
-  getSdApiV2ConfigAdvanced,
+  ApiError,
   getSdApiV2BaseLoginSalt,
-  getSdApiV2BaseHealthQueryKey,
-  postSdApiV2BaseLoginMutation,
-  getSdApiV2BaseOverviewQueryKey,
-  getSdApiV2BaseSecurityCheckQueryKey,
+  getSdApiV2ConfigAdvanced,
+  type LoginSaltResponse,
+  postSdApiV2BaseLogin,
 } from '@/api';
-import { storeToRefs } from 'pinia';
 import { useAuthStore } from './store';
 import { passwordHash } from './crypto';
 
-const defaultSigninPassword = 'defaultSignin';
+const loginRequest = { throwOnError: true, timeout: 10_000 } as const;
 
-// 认证会话 composable。它只管理 V2 token，不再兼容旧版 localStorage.t。
-// 登录流程：获取盐 -> 前端 PBKDF2 哈希 -> 调 V2 login -> 写入 token -> 刷新基础查询。
+// 只在未解锁时挂载。服务端决定是否需要首次设密，未验证的旧令牌不进入全局会话。
 export function useAuthSession() {
   const auth = useAuthStore();
-  const { hasAccessToken, isInitializing, needsUnlock } = storeToRefs(auth);
-  const {
-    clearAccessToken,
-    currentAccessToken,
-    setAccessToken,
-    finishInitialization: finishAuthInitialization,
-  } = auth;
   const queryClient = useQueryClient();
-  const signinMutation = useMutation(postSdApiV2BaseLoginMutation());
+  const loginInfo = shallowRef<LoginSaltResponse>();
+  const pending = ref(false);
+  const setupRequired = computed(() => loginInfo.value?.mode === 'setup');
 
-  const clearSession = () => {
-    // 登出或鉴权失效时必须清空 Vue Query，防止旧账号/旧 token 的缓存继续显示。
-    clearAccessToken();
-    queryClient.clear();
-  };
-
-  const signinWithHash = async (password: string) => {
-    const result = await signinMutation.mutateAsync({
-      body: {
-        password,
-      },
+  async function signinWithHash(password: string, setupPassword = false) {
+    const { data } = await postSdApiV2BaseLogin({
+      body: { password, setupPassword },
+      ...loginRequest,
     });
-    const token = result.item.token;
-    setAccessToken(token);
-    await queryClient.invalidateQueries({ queryKey: getSdApiV2BaseHealthQueryKey() });
-    await queryClient.invalidateQueries({ queryKey: getSdApiV2BaseOverviewQueryKey() });
-    await queryClient.invalidateQueries({ queryKey: getSdApiV2BaseSecurityCheckQueryKey() });
-    return token;
-  };
+    auth.setAccessToken(data.item.token);
+  }
 
-  const signin = async (input: { password: string }) => {
-    const salt = await getSdApiV2BaseLoginSalt({ throwOnError: true });
-    const hashedPassword = await passwordHash(salt.data.item.salt, input.password);
-    return signinWithHash(hashedPassword);
-  };
-
-  const tryDefaultSignin = async () => {
-    // 首次启动未设置密码时，后端允许 defaultSignin 快速进入后台。
-    // 已有 token 也要先用受保护接口验证，避免把旧核心/旧会话的 token 当成有效会话。
+  async function initialize() {
+    if (pending.value) return;
+    pending.value = true;
+    loginInfo.value = undefined;
+    queryClient.clear();
     try {
-      const storedToken = currentAccessToken();
+      const { data } = await getSdApiV2BaseLoginSalt(loginRequest);
+      const info = data.item;
+      if (info.mode === 'setup') {
+        auth.clearAccessToken();
+        loginInfo.value = info;
+        return;
+      }
+
+      const storedToken = auth.readTokenFromStorage();
       if (storedToken) {
-        // 校验期间先撤销全局会话，阻止页面查询和实时连接继续使用待验证的旧 token。
-        clearSession();
         try {
           await getSdApiV2ConfigAdvanced({
             headers: { Authorization: `Bearer ${storedToken}` },
-            throwOnError: true,
+            ...loginRequest,
           });
-          // 保留响应拦截器可能返回的新 token；没有刷新时恢复已验证的 token。
-          setAccessToken(currentAccessToken() || storedToken);
-          return true;
-        } catch {
-          // token 无效或服务暂不可用时，继续尝试无密码默认登录。
-          clearSession();
+          auth.setAccessToken(auth.currentAccessToken() || storedToken);
+          return;
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 401)) throw error;
+          auth.clearAccessToken();
         }
       }
-      await signinWithHash(defaultSigninPassword);
-      return true;
+      if (info.mode === 'passwordless') {
+        await signinWithHash('defaultSignin');
+      } else {
+        loginInfo.value = info;
+      }
     } catch {
-      clearSession();
-      return false;
+      // 网络或服务异常时保留重试入口，不能将获取状态失败视为允许免密登录。
+      loginInfo.value = undefined;
     } finally {
-      finishAuthInitialization();
+      pending.value = false;
+      auth.finishInitialization();
     }
-  };
+  }
 
-  return {
-    hasAccessToken,
-    isInitializing,
-    needsUnlock,
-    currentUser: computed(() => null),
-    currentUserErrorText: computed(() => ''),
-    signinMutation,
-    signoutMutation: signinMutation,
-    signin,
-    signinWithHash,
-    tryDefaultSignin,
-    signout: clearSession,
-    clearSession,
-  };
+  async function signin(password: string) {
+    const info = loginInfo.value;
+    if (!info || pending.value) return;
+    pending.value = true;
+    try {
+      const hash = await passwordHash(info.salt, password);
+      await signinWithHash(hash, info.mode === 'setup');
+    } catch (error) {
+      // 另一页面已完成设置，或后端重启后重新要求设置密码。
+      if (error instanceof ApiError && [403, 409].includes(error.status)) {
+        pending.value = false;
+        await initialize();
+      }
+      throw error;
+    } finally {
+      pending.value = false;
+    }
+  }
+
+  return { loginInfo, setupRequired, pending, initialize, signin };
 }

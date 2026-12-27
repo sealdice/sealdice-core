@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/sse"
 
 	"sealdice-core/api/v2/imconnection"
+	"sealdice-core/api/v2/middleware"
 	"sealdice-core/dice"
 )
 
@@ -49,7 +50,6 @@ func RegisterRoutes(api huma.API, dm *dice.DiceManager) *Server {
 		Path:        realtimeSSEOpPath,
 		Middlewares: huma.Middlewares{
 			func(ctx huma.Context, next func(huma.Context)) {
-				ctx.SetHeader("Cache-Control", "no-cache")
 				ctx.SetHeader("X-Accel-Buffering", "no")
 				next(ctx)
 			},
@@ -133,15 +133,32 @@ func (s *Server) Publish(name string, payload any) {
 	s.bus.Publish(Event{Name: name, Payload: payload})
 }
 
-func (s *Server) stream(ctx context.Context, _ *struct{}, send sse.Sender) {
+func (s *Server) stream(ctx context.Context, req *middleware.UISessionRequest, send sse.Sender) {
+	revoked := s.dm.WatchUISession(req.Token)
+	if revoked == nil {
+		return
+	}
 	s.watcher.mu.Lock()
 	ch, unsubscribe := s.bus.Subscribe(128)
 	bootstrapEvents := buildBootstrapEvents(s.dm)
 	s.watcher.mu.Unlock()
 	defer unsubscribe()
 
+	// 构建快照期间会话可能已撤销，实时事件也可能和撤销信号同时就绪。
+	sendActive := func(payload any) bool {
+		select {
+		case <-revoked:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-s.stopped:
+			return false
+		default:
+			return send.Data(payload) == nil
+		}
+	}
 	for _, evt := range bootstrapEvents {
-		if err := send.Data(evt.Payload); err != nil {
+		if !sendActive(evt.Payload) {
 			return
 		}
 	}
@@ -152,17 +169,16 @@ func (s *Server) stream(ctx context.Context, _ *struct{}, send sse.Sender) {
 	for {
 		select {
 		case evt, ok := <-ch:
-			if !ok {
-				return
-			}
-			if err := send.Data(evt.Payload); err != nil {
+			if !ok || !sendActive(evt.Payload) {
 				return
 			}
 		case <-heartbeat.C:
-			if err := send.Data(SystemHeartbeatPayload{}); err != nil {
+			if !sendActive(SystemHeartbeatPayload{}) {
 				return
 			}
 		case <-ctx.Done():
+			return
+		case <-revoked:
 			return
 		case <-s.stopped:
 			return

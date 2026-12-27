@@ -1,4 +1,4 @@
-import { normalizeBaseSettingSchema, type BaseSettingFieldSchema } from './viewModel';
+import { type BaseSettingFieldSchema, normalizeBaseSettingSchema } from './viewModel';
 
 // 与后端 dice.DefaultOfficialQQNameCardTemplate / legacyOfficialQQNameCardTemplate 保持一致。
 export const officialQQNameCardDefaultTemplate = '<font color="#FF0000" size="1">{card}</font>\n\n';
@@ -323,7 +323,10 @@ export const baseSettingSchema = normalizeBaseSettingSchema({
               'UI 界面密码',
               'password',
               ['UI密码', '后台密码', '登录密码'],
-              { sensitive: true, hint: '公网用户务必设置，登录后会自动记住一段时间。' }
+              {
+                sensitive: true,
+                hint: '新旧版 UI 共用此密码。留空保留原密码，修改后所有设备需重新登录。',
+              }
             ),
           ],
         },

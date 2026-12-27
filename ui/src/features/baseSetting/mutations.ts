@@ -17,7 +17,7 @@ export async function saveBaseSettingValue(payload: BaseSettingPatch) {
   const body = { ...payload };
   if (
     typeof body.uiPassword === 'string' &&
-    body.uiPassword !== '' &&
+    body.uiPassword.trim() !== '' &&
     body.uiPassword !== uiPasswordMasked
   ) {
     const salt = await getSdApiV2BaseLoginSalt({ throwOnError: true });

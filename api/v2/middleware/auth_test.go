@@ -83,7 +83,7 @@ func TestTokenFromEchoContextFallsBackToTokenHeaderAndQuery(t *testing.T) {
 }
 
 func TestWriteProtectedMiddlewareReturnsTestModePayload(t *testing.T) {
-	dm := &dice.DiceManager{JustForTest: true}
+	dm := &dice.DiceManager{JustForTest: true, UIPasswordHash: "configured"}
 	d := &dice.Dice{Parent: dm}
 	dm.Dice = d
 	d.Parent.AccessTokens.Store("token-1", true)

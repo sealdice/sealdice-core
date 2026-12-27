@@ -1,8 +1,8 @@
 package api
 
 import (
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -33,9 +33,12 @@ type VersionDetail struct {
 }
 
 func preInfo(c echo.Context) error {
-	return c.JSON(200, map[string]interface{}{
-		"testMode": dm.JustForTest,
-	})
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	info := Response{"extraTitle": myDice.UIExtraTitle()}
+	if doAuth(c) {
+		info["testMode"] = dm.JustForTest
+	}
+	return c.JSON(http.StatusOK, info)
 }
 
 func baseInfo(c echo.Context) error {
@@ -54,17 +57,6 @@ func baseInfo(c echo.Context) error {
 		versionNewNote = dm.AppVersionOnline.VersionLatestNote
 		versionNewCode = dm.AppVersionOnline.VersionLatestCode
 	}
-
-	getName := func() string {
-		defer func() {
-			// 防止报错
-			_ = recover()
-		}()
-
-		ctx := &dice.MsgContext{Dice: myDice, EndPoint: nil, Session: myDice.ImSession}
-		return dice.DiceFormatTmpl(ctx, "核心:骰子名字")
-	}
-	extraTitle := getName()
 
 	versionDetail := VersionDetail{
 		Major:         dice.VERSION.Major(),
@@ -105,7 +97,7 @@ func baseInfo(c echo.Context) error {
 		MemoryAlloc:    m.Alloc,
 		MemoryUsedSys:  m.Sys - m.HeapReleased,
 		Uptime:         time.Now().Unix() - startTime,
-		ExtraTitle:     extraTitle,
+		ExtraTitle:     myDice.UIExtraTitle(),
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
 		JustForTest:    dm.JustForTest,
@@ -196,8 +188,10 @@ func forceStop(c echo.Context) error {
 }
 
 func doSignInGetSalt(c echo.Context) error {
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
 	return c.JSON(http.StatusOK, map[string]string{
 		"salt": myDice.Parent.UIPasswordSalt,
+		"mode": myDice.Parent.UILoginMode(),
 	})
 }
 
@@ -205,16 +199,15 @@ func checkSecurity(c echo.Context) error {
 	if !doAuth(c) {
 		return c.JSON(http.StatusForbidden, nil)
 	}
-	isPublicService := strings.HasPrefix(myDice.Parent.ServeAddress, "0.0.0.0") || myDice.Parent.ServeAddress == ":3211"
-	isEmptyPassword := myDice.Parent.UIPasswordHash == ""
 	return c.JSON(200, map[string]bool{
-		"isOk": !isEmptyPassword || !isPublicService,
+		"isOk": myDice.Parent.UILoginMode() != dice.UILoginSetup,
 	})
 }
 
 func doSignIn(c echo.Context) error {
 	v := struct {
-		Password string `json:"password"` //nolint:gosec
+		Password      string `json:"password"` //nolint:gosec
+		SetupPassword bool   `json:"setupPassword"`
 	}{}
 
 	err := c.Bind(&v)
@@ -222,28 +215,19 @@ func doSignIn(c echo.Context) error {
 		return c.JSON(400, nil)
 	}
 
-	generateToken := func() error {
-		now := time.Now().Unix()
-		head := hex.EncodeToString(Int64ToBytes(now))
-		token := dice.RandStringBytesMaskImprSrcSB2(64) + ":" + head
-
-		myDice.Parent.AccessTokens.Store(token, true)
-		myDice.LastUpdatedTime = time.Now().Unix()
-		myDice.Parent.Save()
-		return c.JSON(http.StatusOK, map[string]string{
-			"token": token,
-		})
+	token, err := myDice.Parent.LoginUI(v.Password, v.SetupPassword)
+	switch {
+	case err == nil:
+		return c.JSON(http.StatusOK, Response{"token": token})
+	case errors.Is(err, dice.ErrUISetupRequired):
+		return c.JSON(http.StatusForbidden, Response{"err": err.Error()})
+	case errors.Is(err, dice.ErrUISetupUnavailable):
+		return c.JSON(http.StatusConflict, Response{"err": err.Error()})
+	case errors.Is(err, dice.ErrUIPasswordInvalid), errors.Is(err, dice.ErrUIPasswordMismatch):
+		return c.JSON(http.StatusBadRequest, Response{"err": err.Error()})
+	default:
+		return c.JSON(http.StatusInternalServerError, Response{"err": "登录失败，请检查配置文件能否写入"})
 	}
-
-	if myDice.Parent.UIPasswordHash == "" {
-		return generateToken()
-	}
-
-	if myDice.Parent.UIPasswordHash == v.Password {
-		return generateToken()
-	}
-
-	return c.JSON(400, nil)
 }
 
 func logFetchAndClear(c echo.Context) error {
@@ -644,8 +628,8 @@ func BindV1(e *echo.Echo, _myDice *dice.DiceManager) {
 
 	e.POST(prefix+"/dice/config/vm-version-set", vmVersionSet)
 
-	e.POST(prefix+"/signin", doSignIn)            // 已完成
-	e.GET(prefix+"/signin/salt", doSignInGetSalt) // 废弃了
+	e.POST(prefix+"/signin", doSignIn) // 已完成
+	e.GET(prefix+"/signin/salt", doSignInGetSalt)
 	e.GET(prefix+"/checkSecurity", checkSecurity) // 已完成
 
 	e.GET(prefix+"/backup/list", backupGetList)

@@ -1,6 +1,7 @@
-import { computed } from 'vue';
-import { createDiscreteApi, darkTheme, lightTheme, dateZhCN, zhCN } from 'naive-ui';
+import { computed, watch } from 'vue';
+import { createDiscreteApi, darkTheme, dateZhCN, lightTheme, zhCN } from 'naive-ui';
 import { appPinia } from '@/pinia';
+import { useAuthStore } from '@/features/auth/store';
 import { useThemeStore } from '@/features/theme/store';
 import type { GlobalApiFeedback } from '@/api/client';
 
@@ -14,6 +15,15 @@ export function createApiFeedback() {
   }));
   const { dialog, unmount } = createDiscreteApi(['dialog'], { configProviderProps });
   let activeKey = '';
+  const auth = useAuthStore(appPinia);
+  const stopWatch = watch(
+    () => auth.hasAccessToken,
+    authenticated => {
+      if (authenticated) return;
+      activeKey = '';
+      dialog.destroyAll();
+    }
+  );
   const report: GlobalApiFeedback = error => {
     const offline = error.status === 0;
     const key = `${error.status}:${offline ? '' : error.message}`;
@@ -31,5 +41,11 @@ export function createApiFeedback() {
       },
     });
   };
-  return { report, dispose: unmount };
+  return {
+    report,
+    dispose() {
+      stopWatch();
+      unmount();
+    },
+  };
 }

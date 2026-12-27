@@ -170,6 +170,7 @@ func main() {
 		DoUpdateOthers         bool   `description:"linux/mac自动升级用，不要在任何情况下主动调用"                                     long:"do-update-others"`
 		Delay                  int64  `long:"delay"`
 		JustForTest            bool   `long:"just-for-test"`
+		SkipUIPasswordCheck    bool   `description:"仅在尚未设置 UI 密码时允许免密登录，仅建议本机使用" long:"skip-ui-password-check"`
 		DBCheck                bool   `description:"检查数据库是否有问题"                                                      long:"db-check"`
 		ShowEnv                bool   `description:"显示环境变量"                                                          long:"show-env"`
 		VacuumDB               bool   `description:"对数据库进行整理, 使其收缩到最小尺寸"                                             long:"vacuum"`
@@ -286,7 +287,8 @@ func main() {
 		return
 	}
 	diceManager := &dice.DiceManager{
-		Operator: operator,
+		Operator:            operator,
+		SkipUIPasswordCheck: opts.SkipUIPasswordCheck,
 	}
 
 	if opts.ContainerMode {
@@ -463,6 +465,13 @@ func main() {
 	// 初始化核心
 	diceManager.TryCreateDefault()
 	diceManager.InitDice(uiWriter)
+
+	switch diceManager.UILoginMode() {
+	case dice.UILoginSetup:
+		log.Warn("尚未设置 UI 密码，首位访问者可设置密码。请在开放公网访问前完成设置。")
+	case dice.UILoginPasswordless:
+		log.Warn("已通过 --skip-ui-password-check 启用免密登录，任何能访问 UI 的人都可以管理海豹。")
+	}
 
 	if opts.JustForTest {
 		diceManager.JustForTest = true

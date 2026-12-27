@@ -252,7 +252,7 @@ func newReplyAPITestPackageManager(t *testing.T) (*dice.Dice, *dice.PackageManag
 	}
 
 	token := "test-token"
-	manager := &dice.DiceManager{Dice: testDice}
+	manager := &dice.DiceManager{Dice: testDice, UIPasswordHash: "configured"}
 	manager.AccessTokens.Store(token, true)
 	testDice.Parent = manager
 	myDice = testDice

@@ -2,6 +2,7 @@ package basesetting
 
 import (
 	"context"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -71,7 +72,6 @@ func (s *Service) SetValue(_ context.Context, req *BaseSettingUpdateReq) (*respo
 		return nil, err
 	}
 	s.dice.MarkModified()
-	s.dice.Parent.Save()
 	return response.NewItemResponse(BaseSettingActionResp{Success: true}), nil
 }
 
@@ -124,7 +124,7 @@ func (s *Service) Upgrade(_ context.Context, req *BaseSettingUpgradeReq) (*respo
 
 func (s *Service) buildValue() BaseSettingValueResp {
 	password := ""
-	if s.dice.Parent.UIPasswordHash != "" {
+	if s.dm.UILoginMode() == dice.UILoginPassword {
 		password = uiPasswordMasked
 	}
 	s.dice.UnlockCodeUpdate(false)
@@ -205,8 +205,8 @@ func (s *Service) buildValue() BaseSettingValueResp {
 	}
 }
 
-// applyPatch prepares and validates the entire candidate before publishing any
-// setting or running callbacks. Persistence keeps the existing DiceManager policy.
+// applyPatch validates the candidate and saves manager settings before applying
+// the dice configuration and its callbacks.
 func (s *Service) applyPatch(patch BaseSettingPatch) error {
 	config := s.dice.Config
 	setIfProvided(&config.MailEnable, patch.MailEnable)
@@ -335,12 +335,13 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 		}
 		config.QuitInactiveThreshold = time.Duration(days * float64(24*time.Hour))
 	}
-	trayTooltip := ""
+	uiSettings := dice.UISettingsPatch{ServeAddress: patch.ServeAddress}
 	if patch.TrayTooltip != nil {
-		trayTooltip = strings.TrimSpace(*patch.TrayTooltip)
+		trayTooltip := strings.TrimSpace(*patch.TrayTooltip)
 		if utf8.RuneCountInString(trayTooltip) > dice.MaxTrayTooltipPrefixLength {
 			return huma.Error400BadRequest("托盘提示文本不能超过" + strconv.Itoa(dice.MaxTrayTooltipPrefixLength) + "个字符")
 		}
+		uiSettings.TrayTooltip = &trayTooltip
 	}
 	if patch.ExtDefaultSettings != nil {
 		config.ExtDefaultSettings = make([]*dice.ExtDefaultSettingItem, 0, len(*patch.ExtDefaultSettings))
@@ -372,27 +373,41 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 	if patch.MailPassword != nil && *patch.MailPassword != "" && *patch.MailPassword != mailPasswordMasked {
 		config.MailPassword = *patch.MailPassword
 	}
-	gmEnabled := config.DiceRandomGMEnabled
+	enableGM := false
 	if patch.DiceRandomGMEnabled != nil {
 		if !*patch.DiceRandomGMEnabled {
 			return huma.Error400BadRequest("关闭国密源请执行 .randalgo set gm off 后重启海豹")
 		}
-		if !gmEnabled {
-			if err := s.dice.EnableDiceRandomGM(); err != nil {
-				return huma.Error400BadRequest("启用国密源失败: " + err.Error())
-			}
-			gmEnabled = true
-			config.DiceRandomGMEnabled = true
-		}
+		enableGM = !config.DiceRandomGMEnabled
+		config.DiceRandomGMEnabled = true
 	}
 	if patch.DiceRandomMode != nil {
 		mode := dice.NormalizeDiceRandomMode(*patch.DiceRandomMode)
-		if mode == dice.DiceRandomModeGM && !gmEnabled {
+		if mode == dice.DiceRandomModeGM && !config.DiceRandomGMEnabled {
 			return huma.Error400BadRequest("国密源默认禁用。启用后需要约 32MB 常驻内存，用于采集系统熵并保证 SM3 随机数的随机性和不可预测性。请在界面上确认启用国密源。")
 		}
 		config.DiceRandomMode = string(mode)
 	}
 
+	if patch.UIPassword != nil {
+		uiSettings.PasswordHash = *patch.UIPassword
+	}
+	if enableGM {
+		if err := s.dice.EnableDiceRandomGM(); err != nil {
+			return huma.Error400BadRequest("启用国密源失败: " + err.Error())
+		}
+	}
+	if err := s.dm.SaveUISettings(uiSettings); err != nil {
+		if enableGM {
+			if rollbackErr := s.dice.DisableDiceRandomGM(); rollbackErr != nil && s.dice.Logger != nil {
+				s.dice.Logger.Errorf("回滚国密源设置失败: %v", rollbackErr)
+			}
+		}
+		if errors.Is(err, dice.ErrUIPasswordInvalid) {
+			return huma.Error400BadRequest(err.Error())
+		}
+		return huma.Error500InternalServerError("保存 UI 设置失败")
+	}
 	s.dice.Config = config
 	if patch.CommandPrefix != nil {
 		s.dice.CommandPrefix = nonEmptyStrings(*patch.CommandPrefix)
@@ -407,14 +422,6 @@ func (s *Service) applyPatch(patch BaseSettingPatch) error {
 			masters[i] = item
 		}
 		s.dice.DiceMasters = masters
-	}
-	if patch.TrayTooltip != nil {
-		s.dm.SetTrayTooltip(trayTooltip)
-	}
-	setIfProvided(&s.dm.ServeAddress, patch.ServeAddress)
-	if patch.UIPassword != nil && *patch.UIPassword != "" && *patch.UIPassword != uiPasswordMasked {
-		s.dm.UIPasswordHash = *patch.UIPassword
-		s.dm.AccessTokens = dice.SyncMap[string, bool]{}
 	}
 	if patch.DiceRandomMode != nil || patch.DiceRandomGMEnabled != nil {
 		if err := s.dice.ActivateDiceRandomMode(); err != nil && s.dice.Logger != nil {

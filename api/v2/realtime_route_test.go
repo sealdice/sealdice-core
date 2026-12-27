@@ -153,7 +153,8 @@ func newRealtimeRouteDiceManager() *dice.DiceManager {
 		PendingQuits: new(dice.SyncMap[string, *dice.PendingQuitInfo]),
 	}
 	dm := &dice.DiceManager{
-		Dice: d,
+		Dice:           d,
+		UIPasswordHash: "configured",
 	}
 	d.Parent = dm
 	dm.AccessTokens.Store("token-1", true)

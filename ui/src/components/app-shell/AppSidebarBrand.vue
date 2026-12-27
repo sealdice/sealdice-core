@@ -14,7 +14,7 @@
         <button type="button" class="brand-title" @click="emit('enableAdvancedConfig')">
           {{ appName }}
         </button>
-        <n-tooltip v-if="overview?.runtime.containerMode">
+        <n-tooltip v-if="overview?.runtime?.containerMode">
           <template #trigger>
             <n-button text size="tiny" class="container-indicator">
               <template #icon>

@@ -52,10 +52,13 @@ type DiceManager struct { //nolint:revive
 	NamesGenerator   *NamesGenerator
 	NamesInfo        map[string]map[string][]string
 
-	UIPasswordHash string
-	UIPasswordSalt string
-	AccessTokens   SyncMap[string, bool]
-	IsReady        bool
+	uiAuthMu            sync.RWMutex
+	uiSessionsRevoked   chan struct{}
+	UIPasswordHash      string
+	UIPasswordSalt      string
+	SkipUIPasswordCheck bool // 仅由启动参数设置，不写入 dice.yaml。
+	AccessTokens        SyncMap[string, bool]
+	IsReady             bool
 
 	AutoBackupEnable    bool
 	AutoBackupTime      string
@@ -252,6 +255,13 @@ func (dm *DiceManager) LoadDice() {
 }
 
 func (dm *DiceManager) Save() {
+	dm.uiAuthMu.Lock()
+	defer dm.uiAuthMu.Unlock()
+	_ = dm.configLocked().save()
+}
+
+// configLocked 与登录、改密共用同一把锁，避免旧快照覆盖刚保存的密码或令牌。
+func (dm *DiceManager) configLocked() Configs {
 	var dc Configs
 	dc.ServeAddress = dm.ServeAddress
 	dc.TrayTooltip = dm.GetTrayTooltip()
@@ -279,10 +289,20 @@ func (dm *DiceManager) Save() {
 		dc.DiceConfigs = append(dc.DiceConfigs, currentDice.BaseConfig)
 	}
 
+	return dc
+}
+
+func (dc Configs) save() error {
+	const filename = "./data/dice.yaml"
 	data, err := yaml.Marshal(dc) //nolint:gosec
-	if err == nil {
-		_ = os.WriteFile("./data/dice.yaml", data, 0644)
+	if err != nil {
+		return err
 	}
+	perm := os.FileMode(0o600)
+	if info, err := os.Stat(filename); err == nil {
+		perm = info.Mode().Perm()
+	}
+	return writeFileAtomically(filename, data, perm)
 }
 
 func (dm *DiceManager) GetTrayTooltip() string {
