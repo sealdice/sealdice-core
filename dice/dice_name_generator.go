@@ -114,8 +114,9 @@ func (ng *NamesGenerator) NameGenerate(rule string) string {
 			// 这里注意一点，如果遇到 {英文:名字中文#英文:名字.index} 这样的格式，choices会是空的
 			// 但是没关系，因为不需要生成带权随机器
 			lst := getList(inner)
-			for index := range lst {
-				choices = append(choices, weighted.Choice[int]{Item: index, Weight: 1})
+			choices = make([]weighted.Choice[int], len(lst))
+			for index := range choices {
+				choices[index] = weighted.Choice[int]{Item: index, Weight: 1}
 			}
 			restText = inner
 		}
