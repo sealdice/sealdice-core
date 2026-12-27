@@ -1,9 +1,9 @@
-import {computed, watch} from 'vue';
-import {createDiscreteApi, darkTheme, dateZhCN, lightTheme, zhCN} from 'naive-ui';
-import {appPinia} from '@/pinia';
-import {useAuthStore} from '@/features/auth/store';
-import {useThemeStore} from '@/features/theme/store';
-import type {GlobalApiFeedback} from '@/api/client';
+import { computed, watch } from 'vue';
+import { createDiscreteApi, darkTheme, dateZhCN, lightTheme, zhCN } from 'naive-ui';
+import { appPinia } from '@/pinia';
+import { useAuthStore } from '@/features/auth/store';
+import { useThemeStore } from '@/features/theme/store';
+import type { GlobalApiFeedback } from '@/api/client';
 
 export function createApiFeedback() {
   const theme = useThemeStore(appPinia);

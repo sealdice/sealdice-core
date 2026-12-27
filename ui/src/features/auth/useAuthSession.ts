@@ -1,5 +1,5 @@
-import {computed, ref, shallowRef} from 'vue';
-import {useQueryClient} from '@tanstack/vue-query';
+import { computed, ref, shallowRef } from 'vue';
+import { useQueryClient } from '@tanstack/vue-query';
 import {
   ApiError,
   getSdApiV2BaseLoginSalt,
@@ -7,10 +7,10 @@ import {
   type LoginSaltResponse,
   postSdApiV2BaseLogin,
 } from '@/api';
-import {useAuthStore} from './store';
-import {passwordHash} from './crypto';
+import { useAuthStore } from './store';
+import { passwordHash } from './crypto';
 
-const loginRequest = {throwOnError: true, timeout: 10_000} as const;
+const loginRequest = { throwOnError: true, timeout: 10_000 } as const;
 
 // 只在未解锁时挂载。服务端决定是否需要首次设密，未验证的旧令牌不进入全局会话。
 export function useAuthSession() {
@@ -21,8 +21,8 @@ export function useAuthSession() {
   const setupRequired = computed(() => loginInfo.value?.mode === 'setup');
 
   async function signinWithHash(password: string, setupPassword = false) {
-    const {data} = await postSdApiV2BaseLogin({
-      body: {password, setupPassword},
+    const { data } = await postSdApiV2BaseLogin({
+      body: { password, setupPassword },
       ...loginRequest,
     });
     auth.setAccessToken(data.item.token);
@@ -34,7 +34,7 @@ export function useAuthSession() {
     loginInfo.value = undefined;
     queryClient.clear();
     try {
-      const {data} = await getSdApiV2BaseLoginSalt(loginRequest);
+      const { data } = await getSdApiV2BaseLoginSalt(loginRequest);
       const info = data.item;
       if (info.mode === 'setup') {
         auth.clearAccessToken();
@@ -89,5 +89,5 @@ export function useAuthSession() {
     }
   }
 
-  return {loginInfo, setupRequired, pending, initialize, signin};
+  return { loginInfo, setupRequired, pending, initialize, signin };
 }

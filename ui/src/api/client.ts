@@ -1,9 +1,9 @@
-import axios, {AxiosHeaders, type AxiosRequestConfig} from 'axios';
-import {useAuthStore} from '@/features/auth/store';
-import {appPinia} from '@/pinia';
-import {queryClient} from '@/queryClient';
-import {client} from './generated/client.gen';
-import {getApiBaseUrl} from './config';
+import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
+import { useAuthStore } from '@/features/auth/store';
+import { appPinia } from '@/pinia';
+import { queryClient } from '@/queryClient';
+import { client } from './generated/client.gen';
+import { getApiBaseUrl } from './config';
 import {
   ApiError,
   isRequestCanceledError,

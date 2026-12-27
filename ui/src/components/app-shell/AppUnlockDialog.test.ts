@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
-import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {flushPromises, mount, type VueWrapper} from '@vue/test-utils';
-import {QueryClient, VueQueryPlugin} from '@tanstack/vue-query';
-import {type AxiosAdapter, AxiosError, type InternalAxiosRequestConfig} from 'axios';
-import {NMessageProvider} from 'naive-ui';
-import {client, type LoginSaltResponse, setupApiClient} from '@/api';
-import {passwordHash} from '@/features/auth/crypto';
-import {useAuthStore} from '@/features/auth/store';
-import {appPinia} from '@/pinia';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query';
+import { type AxiosAdapter, AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { NMessageProvider } from 'naive-ui';
+import { client, type LoginSaltResponse, setupApiClient } from '@/api';
+import { passwordHash } from '@/features/auth/crypto';
+import { useAuthStore } from '@/features/auth/store';
+import { appPinia } from '@/pinia';
 import AppUnlockDialog from './AppUnlockDialog.vue';
 
 const auth = useAuthStore(appPinia);
@@ -38,29 +38,29 @@ beforeEach(() => {
     }
     const path = new URL(config.url!, window.location.origin).pathname;
     const status = failStatus || 200;
-    const item = path === saltPath ? {salt, mode} : {token: 'issued-token'};
-    const response = {status, config, headers: {}, statusText: 'test', data: {item}};
+    const item = path === saltPath ? { salt, mode } : { token: 'issued-token' };
+    const response = { status, config, headers: {}, statusText: 'test', data: { item } };
     if (failStatus) {
       failStatus = 0;
       throw new AxiosError('test', 'ERR_BAD_RESPONSE', config, undefined, response);
     }
     return response;
   };
-  client.setConfig({adapter});
+  client.setConfig({ adapter });
 });
 
 afterEach(() => {
   wrapper?.unmount();
   dispose();
   auth.clearAccessToken();
-  client.setConfig({adapter: originalAdapter});
+  client.setConfig({ adapter: originalAdapter });
 });
 
 async function openLogin(initialMode: LoginSaltResponse['mode']) {
   mode = initialMode;
   wrapper = mount(NMessageProvider, {
-    slots: {default: AppUnlockDialog},
-    global: {plugins: [appPinia, [VueQueryPlugin, {queryClient: new QueryClient()}]]},
+    slots: { default: AppUnlockDialog },
+    global: { plugins: [appPinia, [VueQueryPlugin, { queryClient: new QueryClient() }]] },
   });
   await flushPromises();
 }

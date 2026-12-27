@@ -1,9 +1,9 @@
-import {nextTick} from 'vue';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {useAuthStore} from '@/features/auth/store';
-import {appPinia} from '@/pinia';
-import {useRealtimeClientStore} from './store';
-import {SSERequest} from './sseTestUtils';
+import { nextTick } from 'vue';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore } from '@/features/auth/store';
+import { appPinia } from '@/pinia';
+import { useRealtimeClientStore } from './store';
+import { SSERequest } from './sseTestUtils';
 
 const auth = useAuthStore(appPinia);
 const { clearAccessToken, setAccessToken, finishInitialization: finishAuthInitialization } = auth;

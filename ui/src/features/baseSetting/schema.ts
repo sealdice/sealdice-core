@@ -1,4 +1,4 @@
-import {type BaseSettingFieldSchema, normalizeBaseSettingSchema} from './viewModel';
+import { type BaseSettingFieldSchema, normalizeBaseSettingSchema } from './viewModel';
 
 // 与后端 dice.DefaultOfficialQQNameCardTemplate / legacyOfficialQQNameCardTemplate 保持一致。
 export const officialQQNameCardDefaultTemplate = '<font color="#FF0000" size="1">{card}</font>\n\n';

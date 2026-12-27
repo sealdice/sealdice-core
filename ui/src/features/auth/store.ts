@@ -1,5 +1,5 @@
-import {defineStore} from 'pinia';
-import {computed, shallowRef} from 'vue';
+import { defineStore } from 'pinia';
+import { computed, shallowRef } from 'vue';
 
 const accessTokenStorageKey = 'token';
 const storage = typeof window === 'undefined' ? undefined : window.localStorage;
