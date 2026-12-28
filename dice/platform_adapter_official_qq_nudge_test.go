@@ -2,13 +2,20 @@
 package dice
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sealdice/botgo/dto"
+	botevent "github.com/sealdice/botgo/event"
+	"github.com/sealdice/botgo/interaction/signature"
 
+	"sealdice-core/dice/events"
 	"sealdice-core/model"
 	"sealdice-core/utils/constant"
 )
@@ -30,6 +37,7 @@ type officialQQPokeSend struct {
 	eventID    string
 	playerID   string
 	playerName string
+	ctxPrivate bool
 }
 
 // officialQQPokeSpyAdapter 覆写群发送并在发送线程内读取上下文，
@@ -58,6 +66,7 @@ func (s *officialQQPokeSpyAdapter) capture(ctx *MsgContext, recipientID, text st
 		eventID:    eventID,
 		playerID:   ctx.Player.UserID,
 		playerName: ctx.Player.Name,
+		ctxPrivate: ctx.IsPrivate,
 	}
 	s.sends <- send
 }
@@ -211,6 +220,9 @@ func TestOfficialQQGroupNudgeRepliesWithPassiveMessage(t *testing.T) {
 	if send.playerName != "戳人的群友" {
 		t.Fatalf("poke player name = %q, want %q", send.playerName, "戳人的群友")
 	}
+	if send.ctxPrivate {
+		t.Fatal("group poke context unexpectedly marked as private")
+	}
 	select {
 	case extra := <-spy.sends:
 		t.Fatalf("戳一戳回执被额外当作普通消息处理，收到第二条回复: %q", extra.text)
@@ -254,6 +266,9 @@ func TestOfficialQQC2CNudgeRepliesWithPassiveMessage(t *testing.T) {
 	}
 	if send.playerName != "小华" {
 		t.Fatalf("poke player name = %q, want %q", send.playerName, "小华")
+	}
+	if !send.ctxPrivate {
+		t.Fatal("C2C poke context was not marked as private")
 	}
 	select {
 	case extra := <-spy.sends:
@@ -449,5 +464,105 @@ func TestOfficialQQGroupNudgeEnvelopeDataAlsoTriggersReply(t *testing.T) {
 	send := waitOfficialQQPokeSend(t, spy)
 	if !strings.Contains(send.text, "咕踊了一下") || send.messageID != officialQQNudgeTestMessageID {
 		t.Fatalf("unexpected poke reply: %#v", send)
+	}
+}
+
+func TestOfficialQQNudgeWaitsForOnPokeBeforeReturning(t *testing.T) {
+	d, pa, spy := newOfficialQQNudgeTestEnv(t)
+	onPokeStarted := make(chan struct{})
+	releaseOnPoke := make(chan struct{})
+	d.RegisterExtension(&ExtInfo{
+		Name:            "test_nudge_wait",
+		AutoActive:      true,
+		ActiveOnPrivate: true,
+		OnPoke: func(_ *MsgContext, _ *events.PokeEvent) {
+			close(onPokeStarted)
+			<-releaseOnPoke
+		},
+	})
+	raw := officialQQC2CNudgeRawPayload(t, "d", officialQQC2CNudgeFixture())
+	data := &dto.WSC2CMessageData{
+		ID:          officialQQNudgeTestMessageID,
+		MessageType: officialQQMessageTypeNudge,
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- pa.C2CMessageReceiveFromEvent(&dto.WSPayload{RawMessage: raw}, data)
+	}()
+	select {
+	case <-onPokeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 OnPoke 回调超时")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("戳一戳处理尚未完成，事件处理器已提前返回: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releaseOnPoke)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("C2CMessageReceiveFromEvent returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待戳一戳事件处理器返回超时")
+	}
+	send := waitOfficialQQPokeSend(t, spy)
+	if !send.ctxPrivate {
+		t.Fatal("C2C poke context was not marked as private")
+	}
+}
+
+func signedOfficialQQWebhookRequest(t *testing.T, body []byte, secret string) *http.Request {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(body))
+	req.Header.Set(signature.HeaderTimestamp, strconv.FormatInt(time.Now().Unix(), 10))
+	sig, err := signature.Generate(secret, req.Header, body)
+	if err != nil {
+		t.Fatalf("generate webhook signature: %v", err)
+	}
+	req.Header.Set(signature.HeaderSig, sig)
+	return req
+}
+
+func TestOfficialQQWebhookDeduplicatesNudgeRetry(t *testing.T) {
+	_, pa, spy := newOfficialQQNudgeTestEnv(t)
+	pa.AppID = t.Name() + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	pa.AppSecret = "secret"
+	botevent.RegisterHandlersByAppID(pa.AppID, pa.makeHandlers()...)
+	handler := newOfficialQQWebhookHandler(pa, nil)
+	t.Cleanup(pa.webhookDeduper.Stop)
+	body := officialQQNudgeRawPayload(t, "d", officialQQNudgeFixture())
+
+	for i := range 2 {
+		req := signedOfficialQQWebhookRequest(t, body, pa.AppSecret)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d status = %d: %s", i, rec.Code, rec.Body.String())
+		}
+		var ack struct {
+			Op   dto.OPCode `json:"op"`
+			Data int        `json:"d"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &ack); err != nil {
+			t.Fatalf("request %d decode ack: %v", i, err)
+		}
+		if ack.Op != dto.HTTPCallbackAck || ack.Data != 0 {
+			t.Fatalf("request %d unexpected ack: %#v", i, ack)
+		}
+	}
+
+	send := waitOfficialQQPokeSend(t, spy)
+	if !strings.Contains(send.text, "咕踊了一下") {
+		t.Fatalf("unexpected poke reply: %#v", send)
+	}
+	select {
+	case extra := <-spy.sends:
+		t.Fatalf("重复事件再次触发了戳一戳回复: %#v", extra)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

@@ -127,7 +127,8 @@ type PlatformAdapterOfficialQQ struct {
 	botID          string               `json:"-" yaml:"-"`
 
 	// Webhook服务
-	webhookServer *http.Server `json:"-" yaml:"-"`
+	webhookServer  *http.Server          `json:"-" yaml:"-"`
+	webhookDeduper *qqwebhook.TTLDeduper `json:"-" yaml:"-"`
 
 	paginationCache map[string]*PaginationItem `json:"-" yaml:"-"`
 	paginationMu    sync.Mutex                 `json:"-" yaml:"-"`
@@ -1263,7 +1264,7 @@ func (pa *PlatformAdapterOfficialQQ) buildOfficialQQGroupPoke(data *dto.WSGroupM
 }
 
 // handleGroupNudge 分发官方 QQ 群戳一戳事件。
-// 处理放到后台：Webhook 的 AckSync 会阻塞到事件处理器返回，而内置戳一戳文案求值及发送可能较慢。
+// 在有序 intake 中同步处理，确保完成后再确认事件，并保持到达顺序。
 func (pa *PlatformAdapterOfficialQQ) handleGroupNudge(event *dto.WSPayload, data *dto.WSGroupMessageData) {
 	s := pa.EndPoint.Session
 	log := s.Parent.Logger
@@ -1284,12 +1285,10 @@ func (pa *PlatformAdapterOfficialQQ) handleGroupNudge(event *dto.WSPayload, data
 	pa.dispatchOfficialQQPoke(ctx, poke)
 }
 
-// dispatchOfficialQQPoke 异步分发已经构造好的官方 QQ 戳一戳事件。
+// dispatchOfficialQQPoke 同步分发已经构造好的官方 QQ 戳一戳事件。
 func (pa *PlatformAdapterOfficialQQ) dispatchOfficialQQPoke(ctx *MsgContext, poke *events.PokeEvent) {
-	go func() {
-		defer ErrorLogAndContinue(pa.EndPoint.Session.Parent)
-		pa.EndPoint.Session.OnPoke(ctx, poke)
-	}()
+	defer ErrorLogAndContinue(pa.EndPoint.Session.Parent)
+	pa.EndPoint.Session.OnPoke(ctx, poke)
 }
 
 func officialQQNudgeOpenID(user *officialQQNudgeUser) string {
@@ -1349,7 +1348,7 @@ func (pa *PlatformAdapterOfficialQQ) buildOfficialQQC2CPoke(data *dto.WSC2CMessa
 	return msg, poke
 }
 
-// handleC2CNudge 分发官方 QQ 单聊戳一戳事件，与群聊一样在后台执行以免阻塞回调确认。
+// handleC2CNudge 分发官方 QQ 单聊戳一戳事件，与群聊一样等待处理完成后再返回。
 func (pa *PlatformAdapterOfficialQQ) handleC2CNudge(event *dto.WSPayload, data *dto.WSC2CMessageData) {
 	s := pa.EndPoint.Session
 	log := s.Parent.Logger
@@ -1367,6 +1366,7 @@ func (pa *PlatformAdapterOfficialQQ) handleC2CNudge(event *dto.WSPayload, data *
 	if data.ID != "" {
 		VarSetValueStr(ctx, "$tMsgID", data.ID)
 	}
+	ctx.IsPrivate = true
 	pa.dispatchOfficialQQPoke(ctx, poke)
 }
 
@@ -1794,6 +1794,10 @@ func (pa *PlatformAdapterOfficialQQ) shutdownWebhookServer() {
 		}
 		cancel()
 		pa.webhookServer = nil
+	}
+	if pa.webhookDeduper != nil {
+		pa.webhookDeduper.Stop()
+		pa.webhookDeduper = nil
 	}
 }
 
@@ -2981,12 +2985,15 @@ func (pa *PlatformAdapterOfficialQQ) ServeWebhook() int {
 // 群聊和单聊按完整请求进入分发的顺序入队，转发读取和日志导出在会话队列中执行。
 func newOfficialQQWebhookHandler(pa *PlatformAdapterOfficialQQ, onError func(error)) http.Handler {
 	const maxBody = 2 << 20 // botgo webhook 的默认请求上限
+	// 同一条官方事件可能被重复推送；TTL 去重覆盖重试窗口并限制缓存条目数。
+	pa.webhookDeduper = qqwebhook.NewTTLDeduper(10*time.Minute, 4096)
 	options := qqwebhook.HandlerOptions{
 		Credentials: &qqtoken.QQBotCredentials{
 			AppID:     pa.AppID,
 			AppSecret: pa.AppSecret,
 		},
 		AckMode:      qqwebhook.AckAsync,
+		Deduper:      pa.webhookDeduper,
 		ErrorHandler: onError,
 		MaxBodyBytes: maxBody,
 	}

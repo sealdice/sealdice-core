@@ -31,6 +31,7 @@ func (f officialQQTransportFunc) Transport(ctx context.Context, method, url stri
 func TestOfficialQQWebhookHandlerValidation(t *testing.T) {
 	pa := &PlatformAdapterOfficialQQ{AppID: "app", AppSecret: "secret"}
 	handler := newOfficialQQWebhookHandler(pa, nil)
+	t.Cleanup(pa.webhookDeduper.Stop)
 
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(
 		`{"op":13,"d":{"plain_token":"plain","event_ts":"123456"}}`,
@@ -53,6 +54,7 @@ func TestOfficialQQWebhookHandlerValidation(t *testing.T) {
 func TestOfficialQQWebhookHandlerStillVerifiesDispatchSignature(t *testing.T) {
 	pa := &PlatformAdapterOfficialQQ{AppID: "app", AppSecret: "secret"}
 	handler := newOfficialQQWebhookHandler(pa, nil)
+	t.Cleanup(pa.webhookDeduper.Stop)
 
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"op":0,"d":{}}`))
 	rec := httptest.NewRecorder()
