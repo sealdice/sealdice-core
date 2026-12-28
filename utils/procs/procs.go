@@ -3,9 +3,12 @@ package procs
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/fyrchik/go-shlex"
 
@@ -22,6 +25,8 @@ type Process struct {
 	Env       []string
 	// show stdout, return value will be written to stdin
 	OutputHandler OutHandler
+
+	outputWG sync.WaitGroup
 }
 
 func NewProcess(command string) *Process {
@@ -85,7 +90,9 @@ func (p *Process) Start() error {
 		return scanner
 	}
 
+	p.outputWG.Add(2)
 	go func() {
+		defer p.outputWG.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				logger.M().Errorf("Recovered from panic: %v", r)
@@ -106,6 +113,7 @@ func (p *Process) Start() error {
 	}()
 
 	go func() {
+		defer p.outputWG.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				logger.M().Errorf("Recovered from panic: %v", r)
@@ -128,17 +136,18 @@ func (p *Process) Start() error {
 }
 
 func (p *Process) Wait() error {
+	// Wait for stdout/stderr readers to drain pipes before Cmd.Wait closes them.
+	p.outputWG.Wait()
 	return p.Cmd.Wait()
 }
 
 func (p *Process) Stop() error {
-	cmd := p.Cmd
-	if cmd.ProcessState != nil {
+	if p.Cmd == nil || p.Cmd.Process == nil {
 		return nil
 	}
 
 	err := p.KillProcess()
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"sealdice-core/logger"
 	"sealdice-core/utils/procs"
@@ -263,6 +264,8 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	}
 	ep.BindRuntime(d.ImSession)
 	log := zap.S().Named(logger.LogKeyAdapter)
+	// 子进程 stderr 本身可能输出多行堆栈，转发时禁用 Go 侧自动堆栈，避免逐行叠加重复的 Go 栈帧。
+	internalLog := log.Desugar().WithOptions(zap.AddStacktrace(zapcore.DPanicLevel)).Sugar()
 
 	workDir := filepath.Join(d.BaseConfig.DataDir, ep.RelWorkDir)
 	diceWorkdir, _ := os.Getwd()
@@ -306,50 +309,48 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 		log.Errorf("写入 Milky 配置文件失败: %s", err)
 		return
 	}
+	pa.lifecycleMu.Lock()
 	pa.WsGateway = wsGateway
 	pa.RestGateway = restGateway
 	pa.Token = accessToken
+	pa.lifecycleMu.Unlock()
 	command := fmt.Sprintf(`"%s"`, milkyExePath)
 	p := procs.NewProcess(command)
 	p.Dir = workDir
 	p.Env = []string{
 		fmt.Sprintf("APP_LAUNCHER_SIG=%s", BuildSignature(uint64(uin))),
 	}
+	builtInMode := pa.BuiltInMode
+	var qrcodeSignal, onlineSignal string
+	switch builtInMode {
+	case "lagrangeV2":
+		qrcodeSignal = "Fetch QrCode Success"
+		onlineSignal = "successfully logged in"
+	case "yogurt":
+		qrcodeSignal = "二维码文件已保存"
+		onlineSignal = "已上线"
+	}
+
 	chQrCode := make(chan int, 1)
 	// Process output can arrive before Start returns. Callback-driven cleanup
 	// must wait until the process is registered on the adapter.
 	processRegistered := make(chan struct{})
 	qrSignalCalled := atomic.Bool{}
-	qrSignalCalled.Store(false)
+	qrExpired := atomic.Bool{}
 	p.OutputHandler = func(line string, _type string) string {
-		loginState, current := pa.milkyProcessLoginState(generation)
-		if !current {
+		loginState, epState, active := pa.milkyProcessOutputState(generation)
+		if !active {
 			return ""
 		}
 		// 登录中
 		if loginState < MilkyLoginStateConnecting {
-			var qrcodeSignal string
-			var onlineSignal string
-			var qrcodeExpiredSignal string
-			switch pa.BuiltInMode {
-			case "lagrangeV2":
-				qrcodeSignal = "Fetch QrCode Success"
-				onlineSignal = "successfully logged in"
-				qrcodeExpiredSignal = "QrCode State: CodeExpired"
-			case "yogurt":
-				qrcodeSignal = "二维码文件已保存"
-				onlineSignal = "已上线"
-				qrcodeExpiredSignal = "二维码已过期"
-			}
-
 			// 读取二维码
-			if strings.Contains(line, qrcodeSignal) && !qrSignalCalled.Load() {
-				qrSignalCalled.Store(true)
+			if qrcodeSignal != "" && strings.Contains(line, qrcodeSignal) && qrSignalCalled.CompareAndSwap(false, true) {
 				chQrCode <- 1
 			}
 
 			// 登录成功
-			if strings.Contains(line, onlineSignal) {
+			if onlineSignal != "" && strings.Contains(line, onlineSignal) {
 				if !pa.setMilkyProcessLoginState(generation, MilkyLoginStateQRConnected) {
 					return ""
 				}
@@ -362,30 +363,35 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 				go doServe()
 			}
 
-			if strings.Contains(line, qrcodeExpiredSignal) {
-				// 二维码过期，登录失败，杀掉进程
-				if !pa.failMilkyProcessStart(generation) {
+			if isMilkyQRCodeExpiredLine(builtInMode, line) {
+				if !pa.expireMilkyProcessQRCode(generation) {
 					return ""
 				}
+				qrExpired.Store(true)
+				// 二维码过期，登录失败，杀掉进程
 				log.Infof("Milky 二维码过期，登录失败，账号：%s", ep.UserID)
 				d.MarkModified()
 				d.Save(false)
 				<-processRegistered
 				// 仅停止产生过期通知的进程；旧回调不能清理后来启动的进程。
 				// 由启动协程回收进程并保留 StateConnectionFailed。
-				if err := p.Stop(); err != nil {
-					log.Errorf("停止二维码过期的 Milky 进程失败: %v", err)
+				if stopErr := p.Stop(); stopErr != nil {
+					log.Errorf("停止二维码过期的 Milky 进程失败: %v", stopErr)
 				}
+				return ""
 			}
 		}
 
+		trimmed := strings.TrimSpace(line)
 		if _type == "stderr" {
-			log.Error("Milky Internal: ", strings.TrimSpace(line))
+			if trimmed != "" {
+				internalLog.Error("Milky Internal: ", trimmed)
+			}
 		} else {
-			if ep.State != 1 {
-				log.Info("Milky Internal: ", strings.TrimSpace(line))
+			if epState != StateConnected {
+				internalLog.Info("Milky Internal: ", trimmed)
 			} else {
-				log.Debug("Milky Internal: ", strings.TrimSpace(line))
+				internalLog.Debug("Milky Internal: ", trimmed)
 			}
 		}
 
@@ -469,15 +475,31 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 		}
 		errRun = p.Wait() //nolint:ineffassign
 
-		if errRun != nil {
+		switch {
+		case qrExpired.Load():
+			log.Info("Milky 进程已停止（二维码过期）")
+		case !pa.isCurrentMilkyProcess(generation):
+			log.Info("Milky 进程已停止")
+		case errRun != nil:
 			log.Info("Milky 进程异常退出: ", errRun)
-		} else {
+		default:
 			log.Info("Milky 进程退出")
 		}
 	}
 
 	runOwnsDone = true // 后续由 run 的 defer 在进程启动失败或退出时关闭 done。
 	go run()
+}
+
+func isMilkyQRCodeExpiredLine(mode string, line string) bool {
+	switch mode {
+	case "lagrangeV2":
+		return strings.Contains(line, "QrCode State: CodeExpired")
+	case "yogurt":
+		return strings.Contains(line, "二维码已过期") || strings.Contains(line, "CODE_EXPIRED")
+	default:
+		return false
+	}
 }
 
 // GenerateMilkyConfig 似乎暂时不需要 APPInfo, 如果以后需要了再改成双返回值
