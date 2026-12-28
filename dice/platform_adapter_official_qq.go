@@ -37,6 +37,7 @@ import (
 	ds "github.com/sealdice/dicescript"
 	"golang.org/x/oauth2"
 
+	"sealdice-core/dice/events"
 	"sealdice-core/message"
 	"sealdice-core/utils"
 )
@@ -49,6 +50,9 @@ var officialQQAtRegex = regexp.MustCompile(`(?:<qqbot-at-user\s+id="([^"]+)"\s*/
 const (
 	officialQQPassiveMsgLimit = 5
 	officialQQBatchPageSize   = 4
+	// officialQQMessageTypeNudge 是官方 QQ 群聊戳一戳事件的 message_type。
+	// botgo 内置的消息类型只定义了普通文本、ARK、引用等，戳一戳仍以消息事件下发。
+	officialQQMessageTypeNudge = 104
 	// officialQQAPITimeout 定义 OpenAPI 请求超时时间。富媒体通过 URL 上传时需等待服务端拉取完整文件，官方文档建议放宽超时。
 	officialQQAPITimeout = 60 * time.Second
 )
@@ -1136,12 +1140,135 @@ func (pa *PlatformAdapterOfficialQQ) groupMsgToStdMsg(event *dto.WSPayload, msgQ
 func (pa *PlatformAdapterOfficialQQ) GroupMessageReceive(event *dto.WSPayload, data *dto.WSGroupMessageData) error {
 	s := pa.EndPoint.Session
 	log := s.Parent.Logger
+	if data != nil && data.MessageType == officialQQMessageTypeNudge {
+		log.Debugf("official qq: 收到群聊戳一戳事件: %s", data.ID)
+		pa.handleGroupNudge(event, data)
+		return nil
+	}
 	log.Debugf("official qq: 收到群聊普通消息：%v, %v", event, data)
 
 	msg := pa.groupNormalMsgToStdMsg(event, data)
 	pa.receiveOfficialLogFW(event, msg)
 	s.Execute(pa.EndPoint, msg, false)
 	return nil
+}
+
+type officialQQNudgeUser struct {
+	ID             string `json:"id"`
+	Username       string `json:"username"`
+	MemberOpenID   string `json:"member_openid"`
+	MemberNickname string `json:"member_nickname"`
+	IsYou          bool   `json:"is_you"`
+}
+
+type officialQQGroupNudge struct {
+	From *officialQQNudgeUser `json:"from"`
+	To   *officialQQNudgeUser `json:"to"`
+}
+
+func parseOfficialQQGroupNudge(event *dto.WSPayload) *officialQQGroupNudge {
+	if event == nil || len(event.RawMessage) == 0 {
+		return nil
+	}
+	type nudgeData struct {
+		Nudge *officialQQGroupNudge `json:"nudge"`
+	}
+	type nudgeEnvelope struct {
+		Data nudgeData `json:"data"`
+		D    nudgeData `json:"d"`
+	}
+	var envelope nudgeEnvelope
+	if err := json.Unmarshal(event.RawMessage, &envelope); err != nil {
+		return nil
+	}
+	if envelope.Data.Nudge != nil {
+		return envelope.Data.Nudge
+	}
+	return envelope.D.Nudge
+}
+
+// buildOfficialQQGroupPoke 将官方戳一戳载荷转换为海豹的 PokeEvent。
+// 只有其他用户戳机器人时才返回事件；机器人戳别人或用户戳别人的回执不参与触发。
+func (pa *PlatformAdapterOfficialQQ) buildOfficialQQGroupPoke(data *dto.WSGroupMessageData, nudge *officialQQGroupNudge) (*Message, *events.PokeEvent) {
+	if data == nil || nudge == nil || nudge.From == nil || nudge.To == nil {
+		return nil, nil
+	}
+	if nudge.From.IsYou || !nudge.To.IsYou {
+		return nil, nil
+	}
+	groupOpenID := strings.TrimSpace(data.GroupOpenID)
+	senderOpenID := strings.TrimSpace(nudge.From.MemberOpenID)
+	if senderOpenID == "" {
+		senderOpenID = strings.TrimSpace(nudge.From.ID)
+	}
+	if groupOpenID == "" || senderOpenID == "" {
+		return nil, nil
+	}
+
+	groupID := formatDiceIDOfficialQQGroupOpenID(pa.UIN, groupOpenID)
+	senderID := formatDiceIDOfficialQQMemberOpenID(pa.UIN, groupOpenID, senderOpenID)
+	targetID := pa.EndPoint.UserID
+	if targetID == "" {
+		targetID = formatDiceIDOfficialQQ(pa.UIN)
+	}
+	if senderID == targetID {
+		return nil, nil
+	}
+
+	nickname := strings.TrimSpace(nudge.From.MemberNickname)
+	if nickname == "" {
+		nickname = strings.TrimSpace(nudge.From.Username)
+	}
+	if nickname == "" {
+		if len(senderOpenID) >= 4 {
+			nickname = "用户" + senderOpenID[len(senderOpenID)-4:]
+		} else {
+			nickname = "用户"
+		}
+	}
+
+	msg := &Message{
+		Time:        time.Now().Unix(),
+		MessageType: "group",
+		RawID:       data.ID,
+		Platform:    "OpenQQ",
+		GroupID:     groupID,
+		Sender: SenderBase{
+			UserID:   senderID,
+			Nickname: nickname,
+		},
+	}
+	poke := &events.PokeEvent{
+		GroupID:  groupID,
+		SenderID: senderID,
+		TargetID: targetID,
+	}
+	return msg, poke
+}
+
+// handleGroupNudge 分发官方 QQ 群戳一戳事件。
+// 处理放到后台：Webhook 的 AckSync 会阻塞到事件处理器返回，而内置戳一戳文案求值及发送可能较慢。
+func (pa *PlatformAdapterOfficialQQ) handleGroupNudge(event *dto.WSPayload, data *dto.WSGroupMessageData) {
+	s := pa.EndPoint.Session
+	log := s.Parent.Logger
+	nudge := parseOfficialQQGroupNudge(event)
+	msg, poke := pa.buildOfficialQQGroupPoke(data, nudge)
+	if msg == nil || poke == nil {
+		log.Debugf("official qq: 忽略不完整的群戳一戳事件: %s", data.ID)
+		return
+	}
+	ctx := CreateTempCtx(pa.EndPoint, msg)
+	if ctx == nil {
+		log.Warnf("official qq: 群戳一戳事件无法创建消息上下文: %s", data.ID)
+		return
+	}
+	if data.ID != "" {
+		VarSetValueStr(ctx, "$tMsgID", data.ID)
+	}
+	go func() {
+		defer ErrorLogAndContinue(pa.EndPoint.Session.Parent)
+		pa.EndPoint.Session.OnPoke(ctx, poke)
+	}()
 }
 
 // groupNormalMsgToStdMsg 将群聊普通消息转换为标准消息
