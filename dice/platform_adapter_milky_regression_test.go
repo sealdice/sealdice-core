@@ -20,8 +20,10 @@ import (
 )
 
 func TestMilkyReconnectMessageStillValidatesAccount(t *testing.T) {
+	t.Parallel()
 	for _, uin := range []int64{10010, 20020} {
 		t.Run(strconv.FormatInt(uin, 10), func(t *testing.T) {
+			t.Parallel()
 			f := newMilkyGatewayFixture(t)
 			f.pa.startMilkySession(f.session, 0)
 			f.pa.prepareMilkyTransport(f.session)

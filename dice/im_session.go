@@ -28,7 +28,6 @@ import (
 	"github.com/dop251/goja"
 	"github.com/golang-module/carbon"
 	ds "github.com/sealdice/dicescript"
-	rand2 "golang.org/x/exp/rand" //nolint:staticcheck // against my better judgment, but this was mandated due to a strongly held opinion from you know who
 	"golang.org/x/time/rate"
 	"gopkg.in/yaml.v3"
 
@@ -2878,8 +2877,6 @@ func (ctx *MsgContext) Notice(txt string, noticeTypes ...NoticeType) {
 	ctx.Dice.runMessageTask(foo)
 }
 
-var randSourceSplitKey = rand2.NewSource(uint64(time.Now().Unix()))
-
 func (ctx *MsgContext) InitSplitKey() {
 	ctx.splitKeyMu.RLock()
 	if len(ctx.splitKey) > 0 {
@@ -2893,11 +2890,9 @@ func (ctx *MsgContext) InitSplitKey() {
 	if len(ctx.splitKey) > 0 {
 		return
 	}
-	r := randSourceSplitKey.Uint64()
 	bArray := make([]byte, 12)
-	binary.LittleEndian.PutUint64(bArray[:8], r)
-	r = randSourceSplitKey.Uint64()
-	binary.LittleEndian.PutUint32(bArray[8:], uint32(r))
+	binary.LittleEndian.PutUint64(bArray[:8], randv2.Uint64())
+	binary.LittleEndian.PutUint32(bArray[8:], randv2.Uint32())
 
 	s := base64.StdEncoding.EncodeToString(bArray)
 	ctx.splitKey = "###" + s + "###"

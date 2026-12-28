@@ -40,10 +40,14 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          # 独立缓存 -race 的编译产物，避免复用 UI 和 Review Dog 的默认缓存。
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - run: go mod download
       - run: go generate ./...
 
-      - run: go test -v -race ./...
+      - run: go test -v -race -count=1 ./...
       - run: go vet ./...
 
       - name: Install GolangCI-Lint
