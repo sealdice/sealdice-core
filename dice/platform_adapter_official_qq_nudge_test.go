@@ -18,10 +18,13 @@ const (
 	officialQQNudgeTestGroup     = "GROUP_OPENID"
 	officialQQNudgeTestMember    = "MEMBER_OPENID"
 	officialQQNudgeTestMessageID = "ROBOT1.0_NUDGE_MESSAGE_ID"
+	officialQQNudgeTestUser      = "USER_OPENID"
+	officialQQNudgeTestBot       = "BOT_OPENID"
 )
 
 type officialQQPokeSend struct {
 	groupID    string
+	isPrivate  bool
 	text       string
 	messageID  string
 	eventID    string
@@ -37,10 +40,19 @@ type officialQQPokeSpyAdapter struct {
 }
 
 func (s *officialQQPokeSpyAdapter) SendToGroup(ctx *MsgContext, groupID, text, _ string) {
+	s.capture(ctx, groupID, text, false)
+}
+
+func (s *officialQQPokeSpyAdapter) SendToPerson(ctx *MsgContext, userID, text, _ string) {
+	s.capture(ctx, userID, text, true)
+}
+
+func (s *officialQQPokeSpyAdapter) capture(ctx *MsgContext, recipientID, text string, isPrivate bool) {
 	messageID, _ := VarGetValueStr(ctx, "$tMsgID")
 	eventID, _ := VarGetValueStr(ctx, "$tEventID")
 	send := officialQQPokeSend{
-		groupID:    groupID,
+		groupID:    recipientID,
+		isPrivate:  isPrivate,
 		text:       text,
 		messageID:  messageID,
 		eventID:    eventID,
@@ -113,6 +125,42 @@ func officialQQNudgeFixture() map[string]any {
 	}
 }
 
+func officialQQC2CNudgeRawPayload(t *testing.T, wrapper string, nudge map[string]any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"id": "EVENT_ID",
+		"t":  "C2C_MESSAGE_CREATE",
+		wrapper: map[string]any{
+			"id":           officialQQNudgeTestMessageID,
+			"message_type": officialQQMessageTypeNudge,
+			"content":      ".r1d1",
+			"nudge":        nudge,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal C2C nudge payload: %v", err)
+	}
+	return raw
+}
+
+func officialQQC2CNudgeFixture() map[string]any {
+	return map[string]any{
+		"from": map[string]any{
+			"id":           "ROBOT1.0_NUDGE_SENDER_ID",
+			"username":     "小华",
+			"user_openid":  officialQQNudgeTestUser,
+			"union_openid": "USER_UNION_OPENID",
+		},
+		"to": map[string]any{
+			"id":           officialQQNudgeTestBot,
+			"username":     "机器人123",
+			"user_openid":  officialQQNudgeTestBot,
+			"union_openid": "BOT_UNION_OPENID",
+		},
+		"action": "戳一戳",
+	}
+}
+
 func waitOfficialQQPokeSend(t *testing.T, spy *officialQQPokeSpyAdapter) officialQQPokeSend {
 	t.Helper()
 	select {
@@ -141,6 +189,9 @@ func TestOfficialQQGroupNudgeRepliesWithPassiveMessage(t *testing.T) {
 	send := waitOfficialQQPokeSend(t, spy)
 
 	wantGroupID := formatDiceIDOfficialQQGroupOpenID(officialQQNudgeTestUIN, officialQQNudgeTestGroup)
+	if send.isPrivate {
+		t.Fatal("group poke reply used private send path")
+	}
 	if send.groupID != wantGroupID {
 		t.Fatalf("reply group ID = %q, want %q", send.groupID, wantGroupID)
 	}
@@ -167,6 +218,50 @@ func TestOfficialQQGroupNudgeRepliesWithPassiveMessage(t *testing.T) {
 	}
 }
 
+func TestOfficialQQC2CNudgeRepliesWithPassiveMessage(t *testing.T) {
+	_, pa, spy := newOfficialQQNudgeTestEnv(t)
+	raw := officialQQC2CNudgeRawPayload(t, "d", officialQQC2CNudgeFixture())
+	data := &dto.WSC2CMessageData{
+		ID:          officialQQNudgeTestMessageID,
+		MessageType: officialQQMessageTypeNudge,
+		// 单聊回执即使带有命令文本，也只能触发戳一戳文案，不能进入普通消息执行器。
+		Content: ".r1d1",
+	}
+
+	if err := pa.C2CMessageReceiveFromEvent(&dto.WSPayload{RawMessage: raw}, data); err != nil {
+		t.Fatalf("C2CMessageReceiveFromEvent returned error: %v", err)
+	}
+	send := waitOfficialQQPokeSend(t, spy)
+
+	wantUserID := formatDiceIDOfficialQQUserOpenID(officialQQNudgeTestUIN, officialQQNudgeTestUser)
+	if !send.isPrivate {
+		t.Fatal("C2C poke reply did not use SendToPerson")
+	}
+	if send.groupID != wantUserID {
+		t.Fatalf("reply user ID = %q, want %q", send.groupID, wantUserID)
+	}
+	if send.text != "海豹核心咕踊了一下" {
+		t.Fatalf("reply text = %q, want built-in poke template", send.text)
+	}
+	if send.messageID != officialQQNudgeTestMessageID {
+		t.Fatalf("$tMsgID = %q, want %q", send.messageID, officialQQNudgeTestMessageID)
+	}
+	if send.eventID != "" {
+		t.Fatalf("$tEventID = %q, want empty for passive message reply", send.eventID)
+	}
+	if send.playerID != wantUserID {
+		t.Fatalf("poke player ID = %q, want %q", send.playerID, wantUserID)
+	}
+	if send.playerName != "小华" {
+		t.Fatalf("poke player name = %q, want %q", send.playerName, "小华")
+	}
+	select {
+	case extra := <-spy.sends:
+		t.Fatalf("戳一戳回执被额外当作普通消息处理，收到第二条回复: %q", extra.text)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 func TestParseOfficialQQGroupNudgeSupportsBothEnvelopes(t *testing.T) {
 	for _, wrapper := range []string{"d", "data"} {
 		t.Run(wrapper, func(t *testing.T) {
@@ -184,6 +279,28 @@ func TestParseOfficialQQGroupNudgeSupportsBothEnvelopes(t *testing.T) {
 		t.Fatalf("nil event parsed as %#v", nudge)
 	}
 	if nudge := parseOfficialQQGroupNudge(&dto.WSPayload{RawMessage: []byte("{")}); nudge != nil {
+		t.Fatalf("invalid JSON parsed as %#v", nudge)
+	}
+}
+
+func TestParseOfficialQQC2CNudgeSupportsBothEnvelopes(t *testing.T) {
+	for _, wrapper := range []string{"d", "data"} {
+		t.Run(wrapper, func(t *testing.T) {
+			raw := officialQQC2CNudgeRawPayload(t, wrapper, officialQQC2CNudgeFixture())
+			nudge := parseOfficialQQC2CNudge(&dto.WSPayload{RawMessage: raw})
+			if nudge == nil || nudge.From == nil || nudge.To == nil {
+				t.Fatalf("parseOfficialQQC2CNudge(%s) = %#v, want parsed nudge", wrapper, nudge)
+			}
+			if nudge.From.UserOpenID != officialQQNudgeTestUser || nudge.From.Username != "小华" ||
+				nudge.To.UserOpenID != officialQQNudgeTestBot || nudge.Action != "戳一戳" {
+				t.Fatalf("parsed C2C nudge = %#v", nudge)
+			}
+		})
+	}
+	if nudge := parseOfficialQQC2CNudge(nil); nudge != nil {
+		t.Fatalf("nil event parsed as %#v", nudge)
+	}
+	if nudge := parseOfficialQQC2CNudge(&dto.WSPayload{RawMessage: []byte("{")}); nudge != nil {
 		t.Fatalf("invalid JSON parsed as %#v", nudge)
 	}
 }
@@ -243,6 +360,78 @@ func TestBuildOfficialQQGroupPokeFiltersAndFallbackIdentity(t *testing.T) {
 				t.Fatalf("expected filtered poke for %s, got msg=%#v poke=%#v", name, msg, poke)
 			}
 		})
+	}
+}
+
+func TestBuildOfficialQQC2CPokeFiltersAndFallbackIdentity(t *testing.T) {
+	const botID = "OpenQQ:12345"
+	pa := &PlatformAdapterOfficialQQ{
+		UIN: "12345",
+		EndPoint: &EndPointInfo{
+			EndPointInfoBase: EndPointInfoBase{UserID: botID},
+		},
+	}
+	data := &dto.WSC2CMessageData{
+		ID:          officialQQNudgeTestMessageID,
+		MessageType: officialQQMessageTypeNudge,
+	}
+
+	nudge := &officialQQC2CNudge{
+		From: &officialQQNudgeUser{ID: "FALLBACK_SENDER_ID", Username: "小华"},
+		To:   &officialQQNudgeUser{UserOpenID: officialQQNudgeTestBot},
+	}
+	msg, poke := pa.buildOfficialQQC2CPoke(data, nudge)
+	if msg == nil || poke == nil {
+		t.Fatal("valid C2C poke with id fallback should build a poke event")
+	}
+	wantSenderID := formatDiceIDOfficialQQUserOpenID(pa.UIN, "FALLBACK_SENDER_ID")
+	if msg.MessageType != "private" || msg.GroupID != "" || msg.Sender.UserID != wantSenderID || msg.Sender.Nickname != "小华" {
+		t.Fatalf("C2C poke pseudo message = %#v", msg)
+	}
+	if poke.GroupID != "" || poke.SenderID != wantSenderID || poke.TargetID != botID || !poke.IsPrivate {
+		t.Fatalf("C2C poke event = %#v", poke)
+	}
+
+	cases := map[string]func(*dto.WSC2CMessageData, *officialQQC2CNudge){
+		"missing from": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+			n.From = nil
+		},
+		"missing to": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+			n.To = nil
+		},
+		"no sender identity": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+			n.From.ID = ""
+			n.From.UserOpenID = ""
+		},
+		"no recipient identity": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+			n.To.ID = ""
+			n.To.UserOpenID = ""
+		},
+		"self poke": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+			n.To.UserOpenID = n.From.UserOpenID
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			caseData := *data
+			caseNudge := &officialQQC2CNudge{
+				From: &officialQQNudgeUser{UserOpenID: officialQQNudgeTestUser, Username: "小华"},
+				To:   &officialQQNudgeUser{UserOpenID: officialQQNudgeTestBot},
+			}
+			mutate(&caseData, caseNudge)
+			if msg, poke := pa.buildOfficialQQC2CPoke(&caseData, caseNudge); msg != nil || poke != nil {
+				t.Fatalf("expected filtered C2C poke for %s, got msg=%#v poke=%#v", name, msg, poke)
+			}
+		})
+	}
+
+	pa.botID = "BOT_SENDER_OPENID"
+	botSenderNudge := &officialQQC2CNudge{
+		From: &officialQQNudgeUser{UserOpenID: pa.botID},
+		To:   &officialQQNudgeUser{UserOpenID: officialQQNudgeTestBot},
+	}
+	if msg, poke := pa.buildOfficialQQC2CPoke(data, botSenderNudge); msg != nil || poke != nil {
+		t.Fatalf("expected filtered C2C poke from known bot, got msg=%#v poke=%#v", msg, poke)
 	}
 }
 
