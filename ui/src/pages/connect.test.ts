@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { nextTick, type Component } from 'vue';
+import { type Component, nextTick } from 'vue';
 import { shallowMount, type VueWrapper } from '@vue/test-utils';
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query';
 import type { InternalAxiosRequestConfig } from 'axios';
 import { NButton, NRadioGroup } from 'naive-ui';
 import {
   client,
+  type EndPointInfo,
   getSdApiV2ImconnectionByIdConfigQueryKey,
   getSdApiV2ImconnectionSignInfoQueryKey,
-  type EndPointInfo,
 } from '@/api';
 import { appPinia } from '@/pinia';
 import { useAuthStore } from '@/features/auth/store';
@@ -77,7 +77,10 @@ function mountPage(component: Component, props = {}) {
     global: {
       plugins: [appPinia, [VueQueryPlugin, { queryClient }]],
       renderStubDefaultSlot: true,
-      stubs: { Modal: { template: '<div><slot /><slot name="action" /></div>' } },
+      stubs: {
+        Modal: { template: '<div><slot /><slot name="action" /></div>' },
+        YogurtNeoTip: false,
+      },
     },
   });
   return wrapper;
@@ -163,6 +166,105 @@ it.each(['manual', 'qrcode'])('创建官方 QQ 只提交一次，由创建接口
   });
   expect(wrapper!.emitted('created')![0]).toEqual([endpoint, mode === 'qrcode']);
 });
+
+const milkySchema = [
+  { field_name: 'account', default: '', is_required: 1 },
+  { field_name: 'builtInMode', default: 'yogurt', is_required: 1 },
+  { field_name: 'signToken', default: '', is_required: 0, sensitive: true },
+];
+const signLink = 'a[href="https://sealsignv4.sealdice.com"]';
+
+it('添加 Yogurt Neo 时显示注册入口并要求填写签名 Token', async () => {
+  let submitted: unknown;
+  client.instance.defaults.adapter = async config => {
+    const path = new URL(config.url!, 'http://local').pathname;
+    if (path.endsWith('/protocols')) {
+      const protocol = { key: 'milky-internal', schemaKey: 'milky-internal', available: true };
+      const method = { id: 'builtin', name: '内置', protocols: [protocol] };
+      return response(config, { items: [{ id: 'qq', name: 'QQ', methods: [method] }] });
+    }
+    if (path.endsWith('/schemas')) return response(config, { 'milky-internal': milkySchema });
+    if (config.method === 'post') {
+      submitted = JSON.parse(config.data);
+      return response(config, endpoint);
+    }
+    return response(config, { runtime: {} });
+  };
+  mountPage(ConnectCreateWizard, { show: true });
+  await vi.waitFor(() => expect(wrapper!.find('button.split-item').exists()).toBe(true));
+  for (let step = 0; step < 3; step++) {
+    await wrapper!.get('button.split-item').trigger('click');
+    await click('下一步');
+  }
+  const form = wrapper!.getComponent(DynamicForm);
+  expect(form.props('schema').map(field => field.field_name)).toEqual(['account', 'builtInMode']);
+  expect(wrapper!.find(signLink).exists()).toBe(false);
+  const neo = { account: '10001', builtInMode: 'yogurtNeo' };
+  form.vm.$emit('update:modelValue', { ...neo, signToken: '  ' });
+  await nextTick();
+  expect(wrapper!.get(signLink).text()).toBe('sealsignv4.sealdice.com');
+  expect(wrapper!.text()).toContain('注册账号');
+  expect(wrapper!.text()).toContain('config.json');
+  expect(form.props('schema').at(-1)).toMatchObject({
+    field_name: 'signToken',
+    sensitive: true,
+    is_required: 1,
+  });
+  await click('添加');
+  expect(submitted).toBeUndefined();
+  form.vm.$emit('update:modelValue', { ...neo, signToken: ' new-sign-token ' });
+  await nextTick();
+  await click('添加');
+  await vi.waitFor(() =>
+    expect(submitted).toEqual({
+      platform: 'milky-internal',
+      config: { ...neo, signToken: 'new-sign-token' },
+    })
+  );
+});
+
+it.each([
+  ['yogurt', 'yogurtNeo', 'new-sign-token'],
+  ['yogurtNeo', 'yogurtNeo', ''],
+  ['yogurtNeo', 'lagrangeV2', 'unsaved-sign-token'],
+])(
+  '编辑内置 Milky 账号时按协议端处理签名 Token（%s → %s）',
+  async (previous, builtInMode, signToken) => {
+    let saved: unknown;
+    client.instance.defaults.adapter = async config => {
+      if (config.url?.endsWith('/a/config'))
+        return response(config, {
+          protocolKey: 'milky-internal',
+          schema: milkySchema,
+          config: { account: '10001', builtInMode: previous },
+        });
+      if (config.method === 'put') {
+        saved = JSON.parse(config.data);
+        return response(config, endpoint);
+      }
+      return response(config, { runtime: {} });
+    };
+    mountPage(ConnectEditDialog, { endpoint });
+    const form = wrapper!.getComponent(DynamicForm);
+    await vi.waitFor(() => expect(form.props('modelValue').builtInMode).toBe(previous));
+    const model = { account: '10001', builtInMode };
+    if (previous !== 'yogurtNeo') {
+      form.vm.$emit('update:modelValue', model);
+      await nextTick();
+      await click('保存');
+      expect(saved).toBeUndefined();
+    }
+    form.vm.$emit('update:modelValue', { ...model, signToken });
+    await nextTick();
+    expect(wrapper!.find(signLink).exists()).toBe(builtInMode === 'yogurtNeo');
+    await click('保存');
+    await vi.waitFor(() =>
+      expect(saved).toEqual(
+        builtInMode === 'yogurtNeo' && signToken ? { ...model, signToken } : model
+      )
+    );
+  }
+);
 
 it('编辑弹窗接受未编辑时的刷新，但保留已填写的草稿并按目标账号保存', async () => {
   let remote = 'initial';

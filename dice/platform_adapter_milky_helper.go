@@ -2,6 +2,8 @@ package dice
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -112,51 +114,57 @@ var defaultLagrangeV2Config = `{
 }
 `
 
-var defaultYogurtConfig = `{
-    "configVersion": 3,
-    "protocol": {
-        "uin": {账号UIN},
-        "password": "",
-        "os": "Linux",
-        "version": "46494",
-        "signApiUrl": "{NTSignServer地址}",
-        "pcLagrangeSignToken": "placeholder",
-        "androidUseLegacySign": false
-    },
-    "milky": {
-        "http": {
-            "host": "127.0.0.1",
-            "port": {WS端口},
-            "prefix": "",
-            "accessToken": "{访问Token}",
-            "corsOrigins": []
-        },
-        "webhook": {
-            "endpoints": []
-        },
-        "reportSelfMessage": true,
-        "preloadContacts": false,
-        "ffmpegPath": ""
-    },
-    "logging": {
-        "ansiLevel": "ANSI256",
-        "coreLogLevel": "DEBUG"
-    },
-    "security": {
-        "skipOnLaunchListenAddressCheck": false
-    },
-    "debug": {
-        "enableFaceDetailsApi": false
-    }
-}`
+const MilkyModeYogurtNeo = "yogurtNeo"
+
+var milkyBuiltinClients = map[string]struct {
+	configFile string
+	qrCode     string
+	online     string
+	expired    string
+}{
+	"lagrangeV2": {
+		configFile: "appsettings.jsonc",
+		qrCode:     "Fetch QrCode Success",
+		online:     "successfully logged in",
+		expired:    "QrCode State: CodeExpired",
+	},
+	"yogurt": {
+		configFile: "config.json",
+		qrCode:     "二维码文件已保存",
+		online:     "已上线",
+		expired:    "二维码已过期",
+	},
+	MilkyModeYogurtNeo: {
+		configFile: "config.json",
+		qrCode:     "二维码文件已保存",
+		online:     "登录成功：uin=",
+		expired:    "QR code expired",
+	},
+}
 
 var SealSignV3Url = ``
 
 type AddMilkyEcho struct {
 	Token       string
+	SignToken   string
 	WsGateway   string
 	RestGateway string
 	BuiltInMode string
+}
+
+// NewBuiltinMilkyOptions 在创建、编辑和启动时统一校验内置客户端及其签名凭据。
+func NewBuiltinMilkyOptions(mode, signToken string) (AddMilkyEcho, error) {
+	if _, ok := milkyBuiltinClients[mode]; !ok {
+		return AddMilkyEcho{}, errors.New("不支持的内置 Milky 模式")
+	}
+	opts := AddMilkyEcho{BuiltInMode: mode}
+	if mode == MilkyModeYogurtNeo {
+		opts.SignToken = strings.TrimSpace(signToken)
+		if opts.SignToken == "" {
+			return AddMilkyEcho{}, errors.New("请先在 sealsignv4.sealdice.com 注册并填写 Yogurt Neo 签名 Token")
+		}
+	}
+	return opts, nil
 }
 
 func NewMilkyConnItem(v AddMilkyEcho) *EndPointInfo {
@@ -169,6 +177,7 @@ func NewMilkyConnItem(v AddMilkyEcho) *EndPointInfo {
 	conn.Adapter = &PlatformAdapterMilky{
 		EndPoint:    conn,
 		Token:       v.Token,
+		SignToken:   v.SignToken,
 		WsGateway:   v.WsGateway,
 		RestGateway: v.RestGateway,
 		BuiltInMode: v.BuiltInMode,
@@ -264,16 +273,16 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	ep.BindRuntime(d.ImSession)
 	log := zap.S().Named(logger.LogKeyAdapter)
 
+	opts, err := NewBuiltinMilkyOptions(pa.BuiltInMode, pa.SignToken)
+	if err != nil {
+		log.Error(err)
+		return
+	}
+	client := milkyBuiltinClients[opts.BuiltInMode]
 	workDir := filepath.Join(d.BaseConfig.DataDir, ep.RelWorkDir)
 	diceWorkdir, _ := os.Getwd()
-	milkyExePath, _ := filepath.Abs(filepath.Join(diceWorkdir, fmt.Sprintf("milky/%s", pa.BuiltInMode)))
-	var configFilePath string
-	switch pa.BuiltInMode {
-	case "lagrangeV2":
-		configFilePath = filepath.Join(workDir, "appsettings.jsonc")
-	case "yogurt":
-		configFilePath = filepath.Join(workDir, "config.json")
-	}
+	milkyExePath, _ := filepath.Abs(filepath.Join(diceWorkdir, "milky", opts.BuiltInMode))
+	configFilePath := filepath.Join(workDir, client.configFile)
 	qrcodeFilePath := filepath.Join(workDir, "qrcode.png")
 	milkyExePath = filepath.ToSlash(milkyExePath) // windows平台需要这个替换
 	if runtime.GOOS == "windows" {
@@ -297,12 +306,19 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	if accessToken == "" {
 		accessToken = uuid.NewString()
 	}
-	config := GenerateMilkyConfig(port, SealSignV3Url, accessToken, ep)
-	if len(config) == 0 {
-		log.Errorf("不支持的内置 Milky 模式: %s", pa.BuiltInMode)
+	config, err := opts.generateConfig(port, SealSignV3Url, accessToken, uin)
+	if err != nil {
+		log.Errorf("生成 Milky 配置文件失败: %s", err)
 		return
 	}
-	if err := os.WriteFile(configFilePath, config, 0o644); err != nil {
+	// 从旧 Yogurt 切换时 config.json 可能已存在，WriteFile 不会收紧已有文件的权限。
+	if opts.BuiltInMode == MilkyModeYogurtNeo {
+		if err := os.Chmod(configFilePath, 0o600); err != nil && !os.IsNotExist(err) {
+			log.Errorf("设置 Milky 配置文件权限失败: %s", err)
+			return
+		}
+	}
+	if err := os.WriteFile(configFilePath, config, 0o600); err != nil {
 		log.Errorf("写入 Milky 配置文件失败: %s", err)
 		return
 	}
@@ -312,8 +328,8 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	command := fmt.Sprintf(`"%s"`, milkyExePath)
 	p := procs.NewProcess(command)
 	p.Dir = workDir
-	p.Env = []string{
-		fmt.Sprintf("APP_LAUNCHER_SIG=%s", BuildSignature(uint64(uin))),
+	if opts.BuiltInMode != MilkyModeYogurtNeo {
+		p.Env = []string{fmt.Sprintf("APP_LAUNCHER_SIG=%s", BuildSignature(uint64(uin)))}
 	}
 	chQrCode := make(chan int, 1)
 	// Process output can arrive before Start returns. Callback-driven cleanup
@@ -328,28 +344,13 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 		}
 		// 登录中
 		if loginState < MilkyLoginStateConnecting {
-			var qrcodeSignal string
-			var onlineSignal string
-			var qrcodeExpiredSignal string
-			switch pa.BuiltInMode {
-			case "lagrangeV2":
-				qrcodeSignal = "Fetch QrCode Success"
-				onlineSignal = "successfully logged in"
-				qrcodeExpiredSignal = "QrCode State: CodeExpired"
-			case "yogurt":
-				qrcodeSignal = "二维码文件已保存"
-				onlineSignal = "已上线"
-				qrcodeExpiredSignal = "二维码已过期"
-			}
-
 			// 读取二维码
-			if strings.Contains(line, qrcodeSignal) && !qrSignalCalled.Load() {
-				qrSignalCalled.Store(true)
+			if strings.Contains(line, client.qrCode) && qrSignalCalled.CompareAndSwap(false, true) {
 				chQrCode <- 1
 			}
 
 			// 登录成功
-			if strings.Contains(line, onlineSignal) {
+			if strings.Contains(line, client.online) {
 				if !pa.setMilkyProcessLoginState(generation, MilkyLoginStateQRConnected) {
 					return ""
 				}
@@ -362,7 +363,8 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 				go doServe()
 			}
 
-			if strings.Contains(line, qrcodeExpiredSignal) {
+			if strings.Contains(line, client.expired) ||
+				(opts.BuiltInMode == MilkyModeYogurtNeo && strings.Contains(line, "二维码状态: EXPIRED")) {
 				// 二维码过期，登录失败，杀掉进程
 				if !pa.failMilkyProcessStart(generation) {
 					return ""
@@ -379,6 +381,9 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 			}
 		}
 
+		if opts.SignToken != "" {
+			line = strings.ReplaceAll(line, opts.SignToken, "***")
+		}
 		if _type == "stderr" {
 			log.Error("Milky Internal: ", strings.TrimSpace(line))
 		} else {
@@ -480,24 +485,68 @@ func ServeMilkyBuiltIn(d *Dice, ep *EndPointInfo) {
 	go run()
 }
 
-// GenerateMilkyConfig 似乎暂时不需要 APPInfo, 如果以后需要了再改成双返回值
+// GenerateMilkyConfig 生成内置协议端的配置，参数无效时返回 nil。
 func GenerateMilkyConfig(port int, signServerUrl string, accessToken string, info *EndPointInfo) []byte {
 	pa := info.Adapter.(*PlatformAdapterMilky)
-	switch pa.BuiltInMode {
+	opts, err := NewBuiltinMilkyOptions(pa.BuiltInMode, pa.SignToken)
+	if err != nil {
+		return nil
+	}
+	uin, err := strconv.ParseInt(ExtractQQUserID(info.UserID), 10, 64)
+	if err != nil {
+		return nil
+	}
+	config, _ := opts.generateConfig(port, signServerUrl, accessToken, uin)
+	return config
+}
+
+func (opts AddMilkyEcho) generateConfig(port int, signServerURL, accessToken string, uin int64) ([]byte, error) {
+	switch opts.BuiltInMode {
 	case "lagrangeV2":
 		conf := strings.ReplaceAll(defaultLagrangeV2Config, "{WS端口}", strconv.Itoa(port))
-		conf = strings.ReplaceAll(conf, "{NTSignServer地址}", signServerUrl)
-		conf = strings.ReplaceAll(conf, "{账号UIN}", info.UserID[3:])
+		conf = strings.ReplaceAll(conf, "{NTSignServer地址}", signServerURL)
+		conf = strings.ReplaceAll(conf, "{账号UIN}", strconv.FormatInt(uin, 10))
 		conf = strings.ReplaceAll(conf, "{访问Token}", accessToken)
-		return []byte(conf)
-	case "yogurt":
-		conf := strings.ReplaceAll(defaultYogurtConfig, "{WS端口}", strconv.Itoa(port))
-		conf = strings.ReplaceAll(conf, "{NTSignServer地址}", signServerUrl)
-		conf = strings.ReplaceAll(conf, "{账号UIN}", info.UserID[3:])
-		conf = strings.ReplaceAll(conf, "{访问Token}", accessToken)
-		return []byte(conf)
+		return []byte(conf), nil
+	case "yogurt", MilkyModeYogurtNeo:
+		protocol := map[string]any{
+			"uin":                  uin,
+			"password":             "",
+			"os":                   "Linux",
+			"version":              "46494",
+			"signApiUrl":           signServerURL,
+			"pcLagrangeSignToken":  "placeholder",
+			"androidUseLegacySign": false,
+		}
+		if opts.BuiltInMode == MilkyModeYogurtNeo {
+			protocol["signApiUrl"] = "https://sealsignv4.sealdice.com/v2/sign"
+			protocol["signApiHttpProxy"] = ""
+			protocol["pcLagrangeSignToken"] = opts.SignToken
+			protocol["pcSignProvider"] = "v2"
+			protocol["autoRenewSession"] = true
+		}
+		return json.MarshalIndent(map[string]any{
+			"configVersion": 3,
+			"protocol":      protocol,
+			"milky": map[string]any{
+				"http": map[string]any{
+					"host":        "127.0.0.1",
+					"port":        port,
+					"prefix":      "",
+					"accessToken": accessToken,
+					"corsOrigins": []string{},
+				},
+				"webhook":           map[string]any{"endpoints": []string{}},
+				"reportSelfMessage": true,
+				"preloadContacts":   false,
+				"ffmpegPath":        "",
+			},
+			"logging":  map[string]any{"ansiLevel": "ANSI256", "coreLogLevel": "DEBUG"},
+			"security": map[string]any{"skipOnLaunchListenAddressCheck": false},
+			"debug":    map[string]any{"enableFaceDetailsApi": false},
+		}, "", "    ")
 	default:
-		return nil
+		return nil, errors.New("不支持的内置 Milky 模式")
 	}
 }
 

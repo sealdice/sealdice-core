@@ -120,13 +120,16 @@ func (s *Service) buildProtocolTree() []*PlatformTreeNode {
 		Enable: true,
 	}
 
+	// 已有 Lagrange 账号仍可编辑和重新登录。
+	lagrangeCapabilities := withWorkflow(baseCapabilities, true, true, true)
+	lagrangeCapabilities.Create = false
 	qqBuiltin := &MethodTreeNode{
 		ID:          "builtin",
 		Name:        "内置客户端",
 		Description: "协议端直接运行在海豹核心内部，无需额外部署。推荐大多数用户使用。",
 		Protocols: []*ProtocolDefinition{
-			{Key: "lagrange", Name: "Lagrange", Platform: "QQ", SchemaKey: "lagrange", Available: true, Description: "新架构内置客户端，稳定性好，支持扫码登录。推荐作为 QQ 内置首选。", Capabilities: withWorkflow(baseCapabilities, true, true, true)},
 			{Key: "milky-internal", Name: "内置 Milky", Platform: "QQ", SchemaKey: "milky-internal", Available: true, Description: "基于 Milky 的内置实现，支持扫码登录。", Capabilities: withWorkflow(baseCapabilities, true, true, false)},
+			{Key: "lagrange", Name: "Lagrange", Platform: "QQ", SchemaKey: "lagrange", Deprecated: true, Available: false, DisabledReason: "Lagrange 已废弃，添加账号请使用内置 Milky。", Description: "仅支持管理已有的 Lagrange 账号。", Capabilities: lagrangeCapabilities},
 			{Key: "gocq", Name: "内置 GoCQ", Platform: "QQ", SchemaKey: "gocq", Deprecated: true, Available: false, DisabledReason: "内置 gocq 已弃用，请使用内置客户端或分离部署", Description: "早期内置方案，已停止维护，不建议使用。", Capabilities: ProtocolCapability{}},
 		},
 	}
@@ -460,11 +463,11 @@ func (s *Service) newConnection(key string, cfg map[string]interface{}) (*dice.E
 		if err := s.checkQQAccount(account); err != nil {
 			return nil, err
 		}
-		mode := asString(cfg, "builtInMode")
-		if mode != "yogurt" && mode != "lagrangeV2" {
-			return nil, huma.Error400BadRequest("unsupported builtInMode")
+		opts, err := dice.NewBuiltinMilkyOptions(asString(cfg, "builtInMode"), asString(cfg, "signToken"))
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
 		}
-		conn := dice.NewMilkyConnItem(dice.AddMilkyEcho{BuiltInMode: mode})
+		conn := dice.NewMilkyConnItem(opts)
 		conn.UserID = dice.FormatDiceIDQQ(account)
 		setMilkySession(s.dice, conn)
 		return conn, nil
@@ -790,6 +793,7 @@ func editableConfigOf(ep *dice.EndPointInfo, key string) (map[string]interface{}
 		return map[string]interface{}{
 			"account":     strings.TrimPrefix(ep.UserID, "QQ:"),
 			"builtInMode": pa.BuiltInMode,
+			"signToken":   "",
 		}, nil
 	case "sealchat":
 		pa, ok := ep.Adapter.(*dice.PlatformAdapterSealChat)
@@ -883,6 +887,11 @@ func cloneSchemaForUpdate(items []*dynamicform.FormConfigItem) []*dynamicform.Fo
 			cp.IsRequired = dynamicform.RequiredFalse
 			cp.Readonly = true
 		}
+		if cp.FieldName == "builtInMode" {
+			// 单独更新签名 Token 时不能应用创建表单的默认协议端。
+			cp.IsRequired = dynamicform.RequiredFalse
+			cp.Default = ""
+		}
 		out = append(out, &cp)
 	}
 	return out
@@ -946,9 +955,16 @@ func (s *Service) applyUpdate(ep *dice.EndPointInfo, key string, cfg map[string]
 		if !ok {
 			return huma.Error500InternalServerError("adapter error")
 		}
-		if mode := asString(cfg, "builtInMode"); mode == "yogurt" || mode == "lagrangeV2" {
-			pa.BuiltInMode = mode
+		mode := asStringOrKeep(cfg, "builtInMode", pa.BuiltInMode)
+		token := strings.TrimSpace(asString(cfg, "signToken"))
+		if token == "" && mode == pa.BuiltInMode {
+			token = pa.SignToken
 		}
+		opts, err := dice.NewBuiltinMilkyOptions(mode, token)
+		if err != nil {
+			return huma.Error400BadRequest(err.Error())
+		}
+		pa.BuiltInMode, pa.SignToken = opts.BuiltInMode, opts.SignToken
 	case "sealchat":
 		pa, ok := ep.Adapter.(*dice.PlatformAdapterSealChat)
 		if !ok {
