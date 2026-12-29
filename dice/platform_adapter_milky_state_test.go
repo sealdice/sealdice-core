@@ -89,13 +89,15 @@ func newMilkyStartupTestAdapter(t *testing.T, mode string) (*Dice, *PlatformAdap
 }
 
 func TestMilkyBuiltinSetupFailures(t *testing.T) {
-	for _, failure := range []string{"unsupported mode", "work directory", "config file"} {
+	for _, failure := range []string{"unsupported mode", "missing sign token", "work directory", "config file"} {
 		t.Run(failure, func(t *testing.T) {
 			d, pa := newMilkyStartupTestAdapter(t, "yogurt")
 			workDir := filepath.Join(d.BaseConfig.DataDir, pa.EndPoint.RelWorkDir)
 			switch failure {
 			case "unsupported mode":
 				pa.BuiltInMode = "unsupported"
+			case "missing sign token":
+				pa.BuiltInMode = MilkyModeYogurtNeo
 			case "work directory":
 				if err := os.MkdirAll(filepath.Dir(workDir), 0o755); err != nil {
 					t.Fatal(err)

@@ -92,6 +92,43 @@ func TestGetProtocolsReturnsCapabilitiesAndContainerAvailability(t *testing.T) {
 	}
 }
 
+func TestDeprecatedLagrangeKeepsExistingAccountsEditable(t *testing.T) {
+	svc, d := newTestService(t, false)
+	resp, err := svc.GetProtocols(t.Context(), &request.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := resp.Body.Item.Items
+	lagrange := protocolByKey(items, "lagrange")
+	if lagrange == nil || !lagrange.Deprecated || lagrange.Available || lagrange.Capabilities.Create {
+		t.Fatal("Lagrange should be deprecated and unavailable for new accounts")
+	}
+	milky := protocolByKey(items, "milky-internal")
+	if milky == nil || milky.Deprecated || !milky.Available || !milky.Capabilities.Create {
+		t.Fatal("built-in Milky should remain available")
+	}
+	config := map[string]interface{}{"account": "10001", "signServerVersion": "30366", "signServerName": "sealdice"}
+	_, err = svc.CreateConnection(t.Context(), &CreateReq{Body: CreateBody{Platform: "lagrange", Config: config}})
+	if err == nil || len(d.ImSession.EndPoints) != 0 {
+		t.Fatal("new Lagrange account was accepted")
+	}
+
+	ep := dice.NewLagrangeConnectInfoItem("10001")
+	ep.UserID = dice.FormatDiceIDQQ("10001")
+	ep.BindRuntime(d.ImSession)
+	d.ImSession.EndPoints = append(d.ImSession.EndPoints, ep)
+	if _, err = svc.UpdateConnection(t.Context(), &UpdateReq{ID: ep.ID, Body: config}); err != nil {
+		t.Fatal(err)
+	}
+	editable, err := svc.GetEditableConfig(t.Context(), &IDPath{ID: ep.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if editable.Body.Item.Config["signServerName"] != "sealdice" {
+		t.Fatal("existing Lagrange account did not retain updated settings")
+	}
+}
+
 func TestCreateConnectionSupportsRetainedProtocolsWithoutStartingServers(t *testing.T) {
 	svc, _ := newTestService(t, false)
 
@@ -103,7 +140,7 @@ func TestCreateConnectionSupportsRetainedProtocolsWithoutStartingServers(t *test
 		wantProtocol string
 		wantUserID   string
 	}{
-		{"lagrange", "lagrange", map[string]interface{}{"account": "10001", "signServerVersion": "30366", "signServerName": "sealdice"}, "QQ", "onebot", "QQ:10001"},
+		{"milky-lagrange-v2", "milky-internal", map[string]interface{}{"account": "10001", "builtInMode": "lagrangeV2"}, "QQ", "milky", "QQ:10001"},
 		{"onebot-forward", "gocq-separate", map[string]interface{}{"account": "10002", "connectUrl": "127.0.0.1:3001", "accessToken": "tok"}, "QQ", "pureonebot", "QQ:10002"},
 		{"onebot-reverse", "onebot-reverse", map[string]interface{}{"account": "10003", "reverseAddr": ":4001"}, "QQ", "pureonebot", "QQ:10003"},
 		{"milky", "milky", map[string]interface{}{"wsGateway": "ws://127.0.0.1:3000/event", "restGateway": "http://127.0.0.1:3000/api"}, "QQ", "milky", ""},
@@ -164,6 +201,74 @@ func TestCreateConnectionRejectsDeprecatedAndInvalidConfig(t *testing.T) {
 		},
 	}); err == nil {
 		t.Fatalf("expected missing connectUrl to fail")
+	}
+}
+
+func TestYogurtNeoSignTokenLifecycle(t *testing.T) {
+	svc, d := newTestService(t, false)
+	create := func(token string) (*EndPointInfo, error) {
+		resp, err := svc.CreateConnection(t.Context(), &CreateReq{Body: CreateBody{
+			Platform: "milky-internal",
+			Config:   map[string]interface{}{"account": "10001", "signToken": token},
+		}})
+		if err != nil {
+			return nil, err
+		}
+		return resp.Body.Item, nil
+	}
+	if _, err := create("  "); err == nil || len(d.ImSession.EndPoints) != 0 {
+		t.Fatal("blank signature token must not create a connection")
+	}
+	item, err := create("  issued-token  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pa := requireTestEndpoint(t, d, item.ID).Adapter.(*dice.PlatformAdapterMilky)
+	if item.Adapter["built_in_mode"] != "yogurtNeo" || pa.SignToken != "issued-token" || pa.Token != "" {
+		t.Fatal("unexpected client mode or mixed signing and Milky credentials")
+	}
+	if _, ok := item.Adapter["signToken"]; ok {
+		t.Fatal("public connection exposes signToken")
+	}
+	editable, err := svc.GetEditableConfig(t.Context(), &IDPath{ID: item.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if editable.Body.Item.Config["signToken"] != "" {
+		t.Fatal("editable config must mask the signature token")
+	}
+	found := false
+	for _, field := range editable.Body.Item.Schema {
+		if field.FieldName == "signToken" && field.Sensitive {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing sensitive signToken field")
+	}
+	pa.Token = "milky-local-token"
+	for _, tt := range []struct {
+		name   string
+		body   map[string]interface{}
+		mode   string
+		token  string
+		reject bool
+	}{
+		{"retain", map[string]interface{}{"builtInMode": "yogurtNeo", "signToken": ""}, "yogurtNeo", "issued-token", false},
+		{"rotate", map[string]interface{}{"signToken": "new-token"}, "yogurtNeo", "new-token", false},
+		{"leave Neo", map[string]interface{}{"builtInMode": "yogurt", "signToken": "ignored"}, "yogurt", "", false},
+		{"keep original Yogurt", map[string]interface{}{}, "yogurt", "", false},
+		{"missing token", map[string]interface{}{"builtInMode": "yogurtNeo"}, "yogurt", "", true},
+		{"invalid mode", map[string]interface{}{"builtInMode": "other"}, "yogurt", "", true},
+		{"enter Neo", map[string]interface{}{"builtInMode": "yogurtNeo", "signToken": "issued-again"}, "yogurtNeo", "issued-again", false},
+	} {
+		_, err := svc.UpdateConnection(t.Context(), &UpdateReq{ID: item.ID, Body: tt.body})
+		if (err != nil) != tt.reject {
+			t.Fatalf("%s: UpdateConnection error = %v, want rejection: %t", tt.name, err, tt.reject)
+		}
+		if pa.BuiltInMode != tt.mode || pa.SignToken != tt.token || pa.Token != "milky-local-token" {
+			t.Fatalf("%s: incorrect mode or credentials after update", tt.name)
+		}
 	}
 }
 

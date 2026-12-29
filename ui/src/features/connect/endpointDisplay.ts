@@ -123,7 +123,7 @@ export function getEndpointDetailRows(
     ['服务地址', adapter.reverseAddr ? `${adapter.reverseAddr}/ws` : ''],
     ['签名版本', adapter.signServerVer || ''],
     ['签名服务', adapter.signServerName || ''],
-    ['协议端', adapter.built_in_mode || adapter.builtinMode || ''],
+    ['协议端', builtInModeLabel(adapter.built_in_mode || adapter.builtinMode)],
     [
       '接入方式',
       endpoint.protocolType === 'official' ? (adapter.useWebhook ? 'Webhook' : 'WebSocket') : '',
@@ -132,4 +132,17 @@ export function getEndpointDetailRows(
     ['Webhook 端口', adapter.useWebhook && adapter.webhookPort ? String(adapter.webhookPort) : ''],
     ['主机', adapter.host ? `${adapter.host}${adapter.port ? `:${adapter.port}` : ''}` : ''],
   ].filter(([, value]) => value) as EndpointDetailRow[];
+}
+
+function builtInModeLabel(mode?: string) {
+  switch (mode) {
+    case 'yogurtNeo':
+      return 'Yogurt Neo';
+    case 'yogurt':
+      return 'Yogurt';
+    case 'lagrangeV2':
+      return 'LagrangeV2';
+    default:
+      return mode ?? '';
+  }
 }

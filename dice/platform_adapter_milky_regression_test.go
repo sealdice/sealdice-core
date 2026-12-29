@@ -2,6 +2,7 @@
 package dice
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -156,6 +157,50 @@ func TestMilkyInitialRecoveryPersistsIdentity(t *testing.T) {
 	}
 }
 
+func TestMilkyYogurtConfig(t *testing.T) {
+	const signToken = "issued-\"token\\with{访问Token}"
+	const localToken = "local-milky-token"
+	for _, mode := range []string{"yogurt", "yogurtNeo"} {
+		t.Run(mode, func(t *testing.T) {
+			_, pa := newMilkyStartupTestAdapter(t, mode)
+			pa.SignToken = signToken
+			data := GenerateMilkyConfig(3010, "https://legacy.example", localToken, pa.EndPoint)
+			var cfg struct {
+				ConfigVersion int
+				Protocol      map[string]any
+				Milky         struct {
+					HTTP struct {
+						Host        string
+						Port        int
+						AccessToken string
+					}
+				}
+			}
+			if err := json.Unmarshal(data, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			http := cfg.Milky.HTTP
+			p := cfg.Protocol
+			if cfg.ConfigVersion != 3 || p["uin"] != float64(10010) || p["version"] != "46494" || p["os"] != "Linux" ||
+				http.Host != "127.0.0.1" || http.Port != 3010 || http.AccessToken != localToken {
+				t.Fatal("invalid Yogurt protocol or HTTP config")
+			}
+			if mode == "yogurt" {
+				if p["signApiUrl"] != "https://legacy.example" || p["pcLagrangeSignToken"] != "placeholder" || p["pcSignProvider"] != nil {
+					t.Fatal("legacy signing configuration changed")
+				}
+			} else if p["signApiUrl"] != "https://sealsignv4.sealdice.com/v2/sign" || p["pcLagrangeSignToken"] != signToken ||
+				p["pcSignProvider"] != "v2" || p["autoRenewSession"] != true || p["signApiHttpProxy"] != "" || p["androidUseLegacySign"] != false {
+				t.Fatal("invalid Yogurt Neo signing configuration")
+			}
+			public, err := json.Marshal(pa.EndPoint)
+			if err != nil || strings.Contains(string(public), "issued-") {
+				t.Fatal("signature token must not be serialized to endpoint JSON")
+			}
+		})
+	}
+}
+
 func TestMilkyExpiredQRCodeReportsFailure(t *testing.T) {
 	clientSource, err := filepath.Abs("testdata/milky-client/main.go")
 	if err != nil {
@@ -177,7 +222,7 @@ func TestMilkyExpiredQRCodeReportsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(clientDir)
-	for _, mode := range []string{"yogurt", "lagrangeV2"} {
+	for _, mode := range []string{"yogurt", "yogurtNeo", "lagrangeV2"} {
 		t.Run(mode, func(t *testing.T) {
 			name := mode
 			if runtime.GOOS == "windows" {
@@ -188,6 +233,9 @@ func TestMilkyExpiredQRCodeReportsFailure(t *testing.T) {
 			}
 			db := newMilkyPersistenceDB(t)
 			d, pa := newMilkyStartupTestAdapter(t, mode)
+			if mode == "yogurtNeo" {
+				pa.SignToken = "issued-token"
+			}
 			d.Parent = &DiceManager{}
 			d.DBOperator = db
 			d.ImSession.EndPoints = []*EndPointInfo{pa.EndPoint}
@@ -199,7 +247,16 @@ func TestMilkyExpiredQRCodeReportsFailure(t *testing.T) {
 				process, done := pa.MilkyProcess, pa.processDone
 				pa.lifecycleMu.Unlock()
 				if process != nil {
-					if _, err := fmt.Fprintln(process.StdIn, "expire"); err != nil {
+					command := "expire"
+					if mode == "yogurtNeo" {
+						command = "expire-neo"
+						if len(process.Env) != 0 {
+							t.Fatal("Yogurt Neo must not require launcher environment variables")
+						}
+					} else if len(process.Env) != 1 || !strings.HasPrefix(process.Env[0], "APP_LAUNCHER_SIG=") {
+						t.Fatal("missing legacy launcher signature")
+					}
+					if _, err := fmt.Fprintln(process.StdIn, command); err != nil {
 						t.Fatal(err)
 					}
 					select {
@@ -218,8 +275,13 @@ func TestMilkyExpiredQRCodeReportsFailure(t *testing.T) {
 			if pa.BuiltInLoginState != MilkyLoginStateFailed || pa.MilkyProcess != nil || pa.sessionActive {
 				t.Fatal("expired client retained login or process state")
 			}
-			if ep := readMilkySavedEndpoint(t, d); ep.State != StateConnectionFailed {
+			ep := readMilkySavedEndpoint(t, d)
+			if ep.State != StateConnectionFailed {
 				t.Fatalf("saved endpoint state = %v, want failed", ep.State)
+			}
+			saved := ep.Adapter.(*PlatformAdapterMilky)
+			if saved.BuiltInMode != mode || saved.SignToken != pa.SignToken || saved.Token == "" || saved.Token == saved.SignToken {
+				t.Fatal("failed to persist the client mode and independent signing and Milky tokens")
 			}
 		})
 	}

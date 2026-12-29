@@ -31,8 +31,9 @@ type PlatformAdapterMilky struct {
 	Token               string         `json:"-"                 yaml:"token"`
 	IgnoreFriendRequest bool           `json:"ignore_friend_request" yaml:"ignore_friend_request"`
 	// 内置
-	// BuiltInMode 留空则视为分离，目前支持的字段为 lagrangeV2
+	// BuiltInMode 留空则视为分离。签名服务的凭据与 Milky 本地鉴权 Token 分开保存。
 	BuiltInMode       string          `json:"built_in_mode" yaml:"built_in_mode"`
+	SignToken         string          `json:"-" yaml:"sign_token,omitempty"`
 	MilkyProcess      *procs.Process  `json:"-" yaml:"-"`
 	BuiltInLoginState MilkyLoginState `json:"loginState" yaml:"-"`
 	QrCodeData        []byte          `json:"-"                          yaml:"-"`
