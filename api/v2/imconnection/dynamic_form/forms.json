@@ -90,16 +90,16 @@
       "is_required": 1,
       "field_name": "builtInMode",
       "check_type": 0,
-      "default": "yogurt",
+      "default": "yogurtNeo",
       "placeholder": "选择内置 Milky 使用的协议端实现",
       "sub_option": [
         {
-          "label": "Yogurt",
-          "value": "yogurt"
-        },
-        {
           "label": "Yogurt Neo",
           "value": "yogurtNeo"
+        },
+        {
+          "label": "Yogurt",
+          "value": "yogurt"
         },
         {
           "label": "LagrangeV2",

@@ -108,7 +108,8 @@ func TestDeprecatedLagrangeKeepsExistingAccountsEditable(t *testing.T) {
 		t.Fatal("built-in Milky should remain available")
 	}
 	config := map[string]interface{}{"account": "10001", "signServerVersion": "30366", "signServerName": "sealdice"}
-	if _, err := svc.CreateConnection(t.Context(), &CreateReq{Body: CreateBody{Platform: "lagrange", Config: config}}); err == nil || len(d.ImSession.EndPoints) != 0 {
+	_, err = svc.CreateConnection(t.Context(), &CreateReq{Body: CreateBody{Platform: "lagrange", Config: config}})
+	if err == nil || len(d.ImSession.EndPoints) != 0 {
 		t.Fatal("new Lagrange account was accepted")
 	}
 
@@ -116,7 +117,7 @@ func TestDeprecatedLagrangeKeepsExistingAccountsEditable(t *testing.T) {
 	ep.UserID = dice.FormatDiceIDQQ("10001")
 	ep.BindRuntime(d.ImSession)
 	d.ImSession.EndPoints = append(d.ImSession.EndPoints, ep)
-	if _, err := svc.UpdateConnection(t.Context(), &UpdateReq{ID: ep.ID, Body: config}); err != nil {
+	if _, err = svc.UpdateConnection(t.Context(), &UpdateReq{ID: ep.ID, Body: config}); err != nil {
 		t.Fatal(err)
 	}
 	editable, err := svc.GetEditableConfig(t.Context(), &IDPath{ID: ep.ID})
@@ -208,7 +209,7 @@ func TestYogurtNeoSignTokenLifecycle(t *testing.T) {
 	create := func(token string) (*EndPointInfo, error) {
 		resp, err := svc.CreateConnection(t.Context(), &CreateReq{Body: CreateBody{
 			Platform: "milky-internal",
-			Config:   map[string]interface{}{"account": "10001", "builtInMode": "yogurtNeo", "signToken": token},
+			Config:   map[string]interface{}{"account": "10001", "signToken": token},
 		}})
 		if err != nil {
 			return nil, err
@@ -256,6 +257,7 @@ func TestYogurtNeoSignTokenLifecycle(t *testing.T) {
 		{"retain", map[string]interface{}{"builtInMode": "yogurtNeo", "signToken": ""}, "yogurtNeo", "issued-token", false},
 		{"rotate", map[string]interface{}{"signToken": "new-token"}, "yogurtNeo", "new-token", false},
 		{"leave Neo", map[string]interface{}{"builtInMode": "yogurt", "signToken": "ignored"}, "yogurt", "", false},
+		{"keep original Yogurt", map[string]interface{}{}, "yogurt", "", false},
 		{"missing token", map[string]interface{}{"builtInMode": "yogurtNeo"}, "yogurt", "", true},
 		{"invalid mode", map[string]interface{}{"builtInMode": "other"}, "yogurt", "", true},
 		{"enter Neo", map[string]interface{}{"builtInMode": "yogurtNeo", "signToken": "issued-again"}, "yogurtNeo", "issued-again", false},

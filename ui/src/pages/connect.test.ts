@@ -169,12 +169,12 @@ it.each(['manual', 'qrcode'])('创建官方 QQ 只提交一次，由创建接口
 
 const milkySchema = [
   { field_name: 'account', default: '', is_required: 1 },
-  { field_name: 'builtInMode', default: 'yogurt', is_required: 1 },
+  { field_name: 'builtInMode', default: 'yogurtNeo', is_required: 1 },
   { field_name: 'signToken', default: '', is_required: 0, sensitive: true },
 ];
 const signLink = 'a[href="https://sealsignv4.sealdice.com"]';
 
-it('添加 Yogurt Neo 时显示注册入口并要求填写签名 Token', async () => {
+it('内置 Milky 默认选择 Yogurt Neo，切换到 Yogurt 时隐藏签名 Token', async () => {
   let submitted: unknown;
   client.instance.defaults.adapter = async config => {
     const path = new URL(config.url!, 'http://local').pathname;
@@ -197,11 +197,7 @@ it('添加 Yogurt Neo 时显示注册入口并要求填写签名 Token', async (
     await click('下一步');
   }
   const form = wrapper!.getComponent(DynamicForm);
-  expect(form.props('schema').map(field => field.field_name)).toEqual(['account', 'builtInMode']);
-  expect(wrapper!.find(signLink).exists()).toBe(false);
-  const neo = { account: '10001', builtInMode: 'yogurtNeo' };
-  form.vm.$emit('update:modelValue', { ...neo, signToken: '  ' });
-  await nextTick();
+  expect(form.props('modelValue').builtInMode).toBe('yogurtNeo');
   expect(wrapper!.get(signLink).text()).toBe('sealsignv4.sealdice.com');
   expect(wrapper!.text()).toContain('注册账号');
   expect(wrapper!.text()).toContain('config.json');
@@ -210,6 +206,13 @@ it('添加 Yogurt Neo 时显示注册入口并要求填写签名 Token', async (
     sensitive: true,
     is_required: 1,
   });
+  const neo = { account: '10001', builtInMode: 'yogurtNeo' };
+  form.vm.$emit('update:modelValue', { ...neo, builtInMode: 'yogurt' });
+  await nextTick();
+  expect(form.props('schema').map(field => field.field_name)).toEqual(['account', 'builtInMode']);
+  expect(wrapper!.find(signLink).exists()).toBe(false);
+  form.vm.$emit('update:modelValue', { ...neo, signToken: '  ' });
+  await nextTick();
   await click('添加');
   expect(submitted).toBeUndefined();
   form.vm.$emit('update:modelValue', { ...neo, signToken: ' new-sign-token ' });
