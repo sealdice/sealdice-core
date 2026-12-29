@@ -29,11 +29,16 @@
     <n-spin :show="loading && !config">
       <n-space vertical size="large">
         <TipBox v-if="config?.restartRequired" type="warning">
-          保存后会重新连接此账号。Token、密码等敏感字段留空时保持原值不变。
+          保存后会重新连接此账号。
+          <template v-if="!form.isYogurtNeo">Token、密码等敏感字段留空时保持原值不变。</template>
         </TipBox>
+        <YogurtNeoTip
+          v-if="form.isYogurtNeo"
+          :has-token="config?.config.builtInMode === 'yogurtNeo'"
+        />
         <DynamicForm
           :model-value="formModel"
-          :schema="schema"
+          :schema="form.schema"
           :disabled="saving || disabled"
           :label-placement="isMobile ? 'top' : 'left'"
           :label-width="isMobile ? undefined : 108"
@@ -74,11 +79,12 @@ import {
 import DynamicForm from '@/components/shared/DynamicForm.vue';
 import {
   buildDynamicFormInitialModel,
-  fieldKeyOf,
   validateDynamicFormModel,
   type DynamicFormModel,
 } from '@/components/shared/dynamicFormModel';
 import TipBox from '@/components/shared/TipBox.vue';
+import YogurtNeoTip from './protocol/YogurtNeoTip.vue';
+import { buildConnectionForm } from '@/features/connect/connectionForm';
 import { useAuthStore } from '@/features/auth/store';
 import { getErrorMessage } from '@/features/auth/error';
 import { useTestMode } from '@/features/testMode/state';
@@ -102,12 +108,17 @@ const configQuery = useQuery(
 );
 const config = computed(() => configQuery.data.value?.item ?? null);
 const loading = computed(() => configQuery.isFetching.value);
-const schema = computed(() => {
-  const fields = config.value?.schema ?? [];
-  if (config.value?.protocolKey !== 'officialqq' || formModel.value.useWebhook) return fields;
-  return fields.filter(item => !['webhookPath', 'webhookPort'].includes(fieldKeyOf(item)));
-});
-const canSubmit = computed(() => validateDynamicFormModel(schema.value, formModel.value).valid);
+const form = computed(() =>
+  buildConnectionForm({
+    protocolKey: config.value?.protocolKey,
+    schema: config.value?.schema ?? [],
+    model: formModel.value,
+    savedConfig: config.value?.config,
+  })
+);
+const canSubmit = computed(
+  () => validateDynamicFormModel(form.value.schema, form.value.config).valid
+);
 const errorMessage = computed(() =>
   configQuery.error.value ? getErrorMessage(configQuery.error.value, '账号配置读取失败') : ''
 );
@@ -116,7 +127,7 @@ const updateMutation = useMutation({
     const id = props.endpoint!.id;
     await putSdApiV2ImconnectionById({
       path: { id },
-      body: { ...formModel.value },
+      body: form.value.config,
       throwOnError: true,
     });
     return id;

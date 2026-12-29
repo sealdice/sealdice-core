@@ -1,11 +1,11 @@
 import type { EndPointInfo, WorkflowResp } from '@/api';
-import { it } from 'vitest';
+import { expect, it } from 'vitest';
 import {
   getEndpointDetailRows,
   getEndpointMetricRows,
+  getEndpointTargetLabel,
   getWorkflowTag,
   getWorkflowText,
-  getEndpointTargetLabel,
 } from './endpointDisplay';
 
 const endpoint: EndPointInfo = {
@@ -55,6 +55,18 @@ it('builds endpoint detail rows without platform logic in the page', () => {
   }
   if (rowMap.get('签名服务') !== 'sealdice')
     throw new Error(`unexpected sign server = ${rowMap.get('签名服务')}`);
+});
+
+it('账号卡片区分两个内置 Yogurt 协议端', () => {
+  const mode = (built_in_mode: string) =>
+    new Map(
+      getEndpointDetailRows(
+        { ...endpoint, protocolType: 'milky', adapter: { built_in_mode } },
+        null
+      )
+    ).get('协议端');
+  expect(mode('yogurt')).toBe('Yogurt');
+  expect(mode('yogurtNeo')).toBe('Yogurt Neo');
 });
 
 it('builds the stable account metrics used by connection cards', () => {

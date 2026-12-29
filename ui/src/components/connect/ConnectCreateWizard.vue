@@ -148,10 +148,11 @@
           </TipBox>
 
           <TipBox v-if="schemasError" type="error"> 配置项读取失败，请稍后重试。 </TipBox>
+          <YogurtNeoTip v-if="form.isYogurtNeo" />
 
           <DynamicForm
             :model-value="formModel"
-            :schema="visibleSchema"
+            :schema="form.schema"
             :disabled="createMutation.isPending.value || isTestMode"
             :label-placement="isMobile ? 'top' : 'left'"
             :label-width="isMobile ? undefined : 108"
@@ -223,8 +224,8 @@ import {
   type EndPointInfo,
 } from '@/api';
 import DynamicForm from '@/components/shared/DynamicForm.vue';
-import { fieldKeyOf } from '@/components/shared/dynamicFormModel';
 import LagrangeSignInfoField from './protocol/LagrangeSignInfoField.vue';
+import YogurtNeoTip from './protocol/YogurtNeoTip.vue';
 import TipBox from '@/components/shared/TipBox.vue';
 import { useAuthStore } from '@/features/auth/store';
 import { getErrorMessage } from '@/features/auth/error';
@@ -239,7 +240,7 @@ import {
   selectConnectProtocol,
   validateConnectWizardForm,
 } from '@/features/connect/createWizard';
-import { buildOfficialQQCreateConfig } from '@/features/connect/officialQQ';
+import { buildConnectionForm } from '@/features/connect/connectionForm';
 import { buildSignInfoState } from '@/features/connect/signInfoState';
 
 const show = defineModel<boolean>('show', { required: true });
@@ -266,15 +267,14 @@ const schemasError = computed(() => schemasQuery.isError.value);
 const selectedSchema = computed(
   () => schemasQuery.data.value?.item[wizardProtocol.value?.schemaKey ?? ''] ?? []
 );
-const visibleSchema = computed(() => {
-  if (wizardProtocol.value?.key !== 'officialqq') return selectedSchema.value;
-  return selectedSchema.value.filter(item => {
-    const key = fieldKeyOf(item);
-    if (!formModel.value.useWebhook && (key === 'webhookPath' || key === 'webhookPort'))
-      return false;
-    return officialQQMode.value !== 'qrcode' || (key !== 'appID' && key !== 'appSecret');
-  });
-});
+const form = computed(() =>
+  buildConnectionForm({
+    protocolKey: wizardProtocol.value?.key,
+    schema: selectedSchema.value,
+    model: formModel.value,
+    officialQQMode: officialQQMode.value,
+  })
+);
 const signEnabled = computed(
   () => enabled.value && wizardProtocol.value?.key === 'lagrange' && wizardStep.value === 4
 );
@@ -344,7 +344,10 @@ const canSubmit = computed(() => {
     case 4:
       return (
         schemasQuery.isSuccess.value &&
-        validateConnectWizardForm(wizardState, visibleSchema.value).valid
+        validateConnectWizardForm(
+          { ...wizardState, formModel: form.value.config },
+          form.value.schema
+        ).valid
       );
     default:
       return false;
@@ -354,13 +357,9 @@ const createMutation = useMutation({
   mutationFn: async () => {
     const platform = wizardProtocol.value!.key;
     const mode = officialQQMode.value;
-    const config =
-      platform === 'officialqq'
-        ? buildOfficialQQCreateConfig(formModel.value, mode)
-        : { ...formModel.value };
     // 创建接口负责探测凭据与重复账号校验，避免先 test 再 create 探测两次。
     const { data } = await postSdApiV2Imconnection({
-      body: { platform, config },
+      body: { platform, config: form.value.config },
       throwOnError: true,
     });
     return { endpoint: data.item, showQRCode: platform === 'officialqq' && mode === 'qrcode' };

@@ -587,19 +587,10 @@ func diceServe(d *dice.Dice) {
 					}
 					if conn.ProtocolType == "milky" {
 						pa := conn.Adapter.(*dice.PlatformAdapterMilky)
-						switch pa.BuiltInMode {
-						case "lagrangeV2":
-							if runtime.GOOS == "android" {
-								return
-							}
-							dice.ServeMilkyBuiltIn(d, conn)
-							return
-						case "yogurt":
-							dice.ServeMilkyBuiltIn(d, conn)
-							return
-						default:
-							// 分离
+						if pa.BuiltInMode == "" {
 							dice.ServeMilky(d, conn)
+						} else if pa.BuiltInMode != "lagrangeV2" || runtime.GOOS != "android" {
+							dice.ServeMilkyBuiltIn(d, conn)
 						}
 						return
 					}

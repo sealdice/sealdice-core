@@ -84,6 +84,38 @@
   ],
   "milky-internal": [
     { "name": "QQ 账号", "input_type": 0, "is_required": 1, "field_name": "account", "check_type": 1, "default": "", "placeholder": "输入即将扫码登录的 QQ 号" },
-    { "name": "协议端", "input_type": 12, "is_required": 1, "field_name": "builtInMode", "check_type": 0, "default": "yogurt", "placeholder": "选择内置 Milky 使用的协议端实现", "sub_option": [{ "label": "Yogurt", "value": "yogurt" }, { "label": "LagrangeV2", "value": "lagrangeV2" }] }
+    {
+      "name": "协议端",
+      "input_type": 12,
+      "is_required": 1,
+      "field_name": "builtInMode",
+      "check_type": 0,
+      "default": "yogurtNeo",
+      "placeholder": "选择内置 Milky 使用的协议端实现",
+      "sub_option": [
+        {
+          "label": "Yogurt Neo",
+          "value": "yogurtNeo"
+        },
+        {
+          "label": "Yogurt",
+          "value": "yogurt"
+        },
+        {
+          "label": "LagrangeV2",
+          "value": "lagrangeV2"
+        }
+      ]
+    },
+    {
+      "name": "签名 Token",
+      "input_type": 0,
+      "is_required": 0,
+      "field_name": "signToken",
+      "check_type": 0,
+      "default": "",
+      "placeholder": "请输入 sealsignv4.sealdice.com 颁发的签名 Token",
+      "sensitive": true
+    }
   ]
 }
