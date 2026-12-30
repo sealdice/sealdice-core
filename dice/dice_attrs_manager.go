@@ -394,8 +394,12 @@ func (i *AttributesItem) LoadX(name string) (*ds.VMValue, bool) {
 }
 
 func (i *AttributesItem) Delete(name string) {
+	if _, exists := i.valueMap.Load(name); !exists {
+		return
+	}
 	i.valueMap.Delete(name)
-	i.LastModifiedTime = time.Now().Unix()
+	i.SetModified()
+	i.LastUsedTime = i.LastModifiedTime
 }
 
 func (i *AttributesItem) SetModified() {
