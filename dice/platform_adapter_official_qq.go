@@ -50,9 +50,6 @@ var officialQQAtRegex = regexp.MustCompile(`(?:<qqbot-at-user\s+id="([^"]+)"\s*/
 const (
 	officialQQPassiveMsgLimit = 5
 	officialQQBatchPageSize   = 4
-	// officialQQMessageTypeNudge 是官方 QQ 群聊戳一戳事件的 message_type。
-	// botgo 内置的消息类型只定义了普通文本、ARK、引用等，戳一戳仍以消息事件下发。
-	officialQQMessageTypeNudge = 104
 	// officialQQAPITimeout 定义 OpenAPI 请求超时时间。富媒体通过 URL 上传时需等待服务端拉取完整文件，官方文档建议放宽超时。
 	officialQQAPITimeout = 60 * time.Second
 )
@@ -1141,9 +1138,9 @@ func (pa *PlatformAdapterOfficialQQ) groupMsgToStdMsg(event *dto.WSPayload, msgQ
 func (pa *PlatformAdapterOfficialQQ) GroupMessageReceive(event *dto.WSPayload, data *dto.WSGroupMessageData) error {
 	s := pa.EndPoint.Session
 	log := s.Parent.Logger
-	if data != nil && data.MessageType == officialQQMessageTypeNudge {
+	if data != nil && data.MessageType == dto.MessageTypeNudge {
 		log.Debugf("official qq: 收到群聊戳一戳事件: %s", data.ID)
-		pa.handleGroupNudge(event, data)
+		pa.handleGroupNudge(data)
 		return nil
 	}
 	log.Debugf("official qq: 收到群聊普通消息：%v, %v", event, data)
@@ -1154,59 +1151,9 @@ func (pa *PlatformAdapterOfficialQQ) GroupMessageReceive(event *dto.WSPayload, d
 	return nil
 }
 
-type officialQQNudgeUser struct {
-	ID             string `json:"id"`
-	Username       string `json:"username"`
-	UserOpenID     string `json:"user_openid"`
-	UnionOpenID    string `json:"union_openid"`
-	MemberOpenID   string `json:"member_openid"`
-	MemberNickname string `json:"member_nickname"`
-	IsYou          bool   `json:"is_you"`
-}
-
-type officialQQGroupNudge struct {
-	From *officialQQNudgeUser `json:"from"`
-	To   *officialQQNudgeUser `json:"to"`
-}
-
-type officialQQC2CNudge struct {
-	From   *officialQQNudgeUser `json:"from"`
-	To     *officialQQNudgeUser `json:"to"`
-	Action string               `json:"action"`
-}
-
-func parseOfficialQQNudge[T any](event *dto.WSPayload) *T {
-	if event == nil || len(event.RawMessage) == 0 {
-		return nil
-	}
-	type nudgeData struct {
-		Nudge *T `json:"nudge"`
-	}
-	type nudgeEnvelope struct {
-		Data nudgeData `json:"data"`
-		D    nudgeData `json:"d"`
-	}
-	var envelope nudgeEnvelope
-	if err := json.Unmarshal(event.RawMessage, &envelope); err != nil {
-		return nil
-	}
-	if envelope.Data.Nudge != nil {
-		return envelope.Data.Nudge
-	}
-	return envelope.D.Nudge
-}
-
-func parseOfficialQQGroupNudge(event *dto.WSPayload) *officialQQGroupNudge {
-	return parseOfficialQQNudge[officialQQGroupNudge](event)
-}
-
-func parseOfficialQQC2CNudge(event *dto.WSPayload) *officialQQC2CNudge {
-	return parseOfficialQQNudge[officialQQC2CNudge](event)
-}
-
 // buildOfficialQQGroupPoke 将官方戳一戳载荷转换为海豹的 PokeEvent。
 // 只有其他用户戳机器人时才返回事件；机器人戳别人或用户戳别人的回执不参与触发。
-func (pa *PlatformAdapterOfficialQQ) buildOfficialQQGroupPoke(data *dto.WSGroupMessageData, nudge *officialQQGroupNudge) (*Message, *events.PokeEvent) {
+func (pa *PlatformAdapterOfficialQQ) buildOfficialQQGroupPoke(data *dto.WSGroupMessageData, nudge *dto.MessageNudge) (*Message, *events.PokeEvent) {
 	if data == nil || nudge == nil || nudge.From == nil || nudge.To == nil {
 		return nil, nil
 	}
@@ -1265,11 +1212,10 @@ func (pa *PlatformAdapterOfficialQQ) buildOfficialQQGroupPoke(data *dto.WSGroupM
 
 // handleGroupNudge 分发官方 QQ 群戳一戳事件。
 // 在有序 intake 中同步处理，确保完成后再确认事件，并保持到达顺序。
-func (pa *PlatformAdapterOfficialQQ) handleGroupNudge(event *dto.WSPayload, data *dto.WSGroupMessageData) {
+func (pa *PlatformAdapterOfficialQQ) handleGroupNudge(data *dto.WSGroupMessageData) {
 	s := pa.EndPoint.Session
 	log := s.Parent.Logger
-	nudge := parseOfficialQQGroupNudge(event)
-	msg, poke := pa.buildOfficialQQGroupPoke(data, nudge)
+	msg, poke := pa.buildOfficialQQGroupPoke(data, data.Nudge)
 	if msg == nil || poke == nil {
 		log.Debugf("official qq: 忽略不完整的群戳一戳事件: %s", data.ID)
 		return
@@ -1291,7 +1237,7 @@ func (pa *PlatformAdapterOfficialQQ) dispatchOfficialQQPoke(ctx *MsgContext, pok
 	pa.EndPoint.Session.OnPoke(ctx, poke)
 }
 
-func officialQQNudgeOpenID(user *officialQQNudgeUser) string {
+func officialQQNudgeOpenID(user *dto.NudgeUser) string {
 	if user == nil {
 		return ""
 	}
@@ -1303,7 +1249,7 @@ func officialQQNudgeOpenID(user *officialQQNudgeUser) string {
 
 // buildOfficialQQC2CPoke 将官方 QQ 单聊戳一戳载荷转换为海豹的 PokeEvent。
 // 单聊 nudge 没有群聊的 is_you 标记，因此按单聊发送者身份过滤机器人自身触发的回执。
-func (pa *PlatformAdapterOfficialQQ) buildOfficialQQC2CPoke(data *dto.WSC2CMessageData, nudge *officialQQC2CNudge) (*Message, *events.PokeEvent) {
+func (pa *PlatformAdapterOfficialQQ) buildOfficialQQC2CPoke(data *dto.WSC2CMessageData, nudge *dto.MessageNudge) (*Message, *events.PokeEvent) {
 	if data == nil || nudge == nil || nudge.From == nil || nudge.To == nil {
 		return nil, nil
 	}
@@ -1349,11 +1295,10 @@ func (pa *PlatformAdapterOfficialQQ) buildOfficialQQC2CPoke(data *dto.WSC2CMessa
 }
 
 // handleC2CNudge 分发官方 QQ 单聊戳一戳事件，与群聊一样等待处理完成后再返回。
-func (pa *PlatformAdapterOfficialQQ) handleC2CNudge(event *dto.WSPayload, data *dto.WSC2CMessageData) {
+func (pa *PlatformAdapterOfficialQQ) handleC2CNudge(data *dto.WSC2CMessageData) {
 	s := pa.EndPoint.Session
 	log := s.Parent.Logger
-	nudge := parseOfficialQQC2CNudge(event)
-	msg, poke := pa.buildOfficialQQC2CPoke(data, nudge)
+	msg, poke := pa.buildOfficialQQC2CPoke(data, data.Nudge)
 	if msg == nil || poke == nil {
 		log.Debugf("official qq: 忽略不完整的单聊戳一戳事件: %s", data.ID)
 		return
@@ -1415,9 +1360,9 @@ func (pa *PlatformAdapterOfficialQQ) groupNormalMsgToStdMsg(event *dto.WSPayload
 func (pa *PlatformAdapterOfficialQQ) C2CMessageReceiveFromEvent(payload *dto.WSPayload, data *dto.WSC2CMessageData) error {
 	s := pa.EndPoint.Session
 	log := s.Parent.Logger
-	if data != nil && data.MessageType == officialQQMessageTypeNudge {
+	if data != nil && data.MessageType == dto.MessageTypeNudge {
 		log.Debugf("official qq: 收到单聊戳一戳事件: %s", data.ID)
-		pa.handleC2CNudge(payload, data)
+		pa.handleC2CNudge(data)
 		return nil
 	}
 	log.Debugf("official qq: 收到单聊消息: %v", data)

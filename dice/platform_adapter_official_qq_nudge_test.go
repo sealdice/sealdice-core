@@ -106,7 +106,7 @@ func officialQQNudgeRawPayload(t *testing.T, wrapper string, nudge map[string]an
 		wrapper: map[string]any{
 			"id":           officialQQNudgeTestMessageID,
 			"group_openid": officialQQNudgeTestGroup,
-			"message_type": officialQQMessageTypeNudge,
+			"message_type": dto.MessageTypeNudge,
 			"content":      ".r1d1",
 			"nudge":        nudge,
 		},
@@ -134,39 +134,37 @@ func officialQQNudgeFixture() map[string]any {
 	}
 }
 
-func officialQQC2CNudgeRawPayload(t *testing.T, wrapper string, nudge map[string]any) []byte {
-	t.Helper()
-	raw, err := json.Marshal(map[string]any{
-		"id": "EVENT_ID",
-		"t":  "C2C_MESSAGE_CREATE",
-		wrapper: map[string]any{
-			"id":           officialQQNudgeTestMessageID,
-			"message_type": officialQQMessageTypeNudge,
-			"content":      ".r1d1",
-			"nudge":        nudge,
+func officialQQNudgeDTOFixture() *dto.MessageNudge {
+	return &dto.MessageNudge{
+		From: &dto.NudgeUser{
+			ID:             "ROBOT1.0_NUDGE_SENDER_ID",
+			MemberOpenID:   officialQQNudgeTestMember,
+			MemberNickname: "戳人的群友",
 		},
-	})
-	if err != nil {
-		t.Fatalf("marshal C2C nudge payload: %v", err)
+		To: &dto.NudgeUser{
+			ID:             "ROBOT1.0_NUDGE_TARGET_ID",
+			MemberOpenID:   "BOT_MEMBER_OPENID",
+			MemberNickname: "被戳的机器人",
+			IsYou:          true,
+		},
 	}
-	return raw
 }
 
-func officialQQC2CNudgeFixture() map[string]any {
-	return map[string]any{
-		"from": map[string]any{
-			"id":           "ROBOT1.0_NUDGE_SENDER_ID",
-			"username":     "小华",
-			"user_openid":  officialQQNudgeTestUser,
-			"union_openid": "USER_UNION_OPENID",
+func officialQQC2CNudgeFixture() *dto.MessageNudge {
+	return &dto.MessageNudge{
+		From: &dto.NudgeUser{
+			ID:          "ROBOT1.0_NUDGE_SENDER_ID",
+			Username:    "小华",
+			UserOpenID:  officialQQNudgeTestUser,
+			UnionOpenID: "USER_UNION_OPENID",
 		},
-		"to": map[string]any{
-			"id":           officialQQNudgeTestBot,
-			"username":     "机器人123",
-			"user_openid":  officialQQNudgeTestBot,
-			"union_openid": "BOT_UNION_OPENID",
+		To: &dto.NudgeUser{
+			ID:          officialQQNudgeTestBot,
+			Username:    "机器人123",
+			UserOpenID:  officialQQNudgeTestBot,
+			UnionOpenID: "BOT_UNION_OPENID",
 		},
-		"action": "戳一戳",
+		Action: "戳一戳",
 	}
 }
 
@@ -183,16 +181,16 @@ func waitOfficialQQPokeSend(t *testing.T, spy *officialQQPokeSpyAdapter) officia
 
 func TestOfficialQQGroupNudgeRepliesWithPassiveMessage(t *testing.T) {
 	_, pa, spy := newOfficialQQNudgeTestEnv(t)
-	raw := officialQQNudgeRawPayload(t, "d", officialQQNudgeFixture())
 	data := &dto.WSGroupMessageData{
 		ID:          officialQQNudgeTestMessageID,
 		GroupOpenID: officialQQNudgeTestGroup,
-		MessageType: officialQQMessageTypeNudge,
+		MessageType: dto.MessageTypeNudge,
+		Nudge:       officialQQNudgeDTOFixture(),
 		// 即使回执带有看起来像命令的内容，也必须按戳一戳处理，不能交给普通消息执行器。
 		Content: ".r1d1",
 	}
 
-	if err := pa.GroupMessageReceive(&dto.WSPayload{RawMessage: raw}, data); err != nil {
+	if err := pa.GroupMessageReceive(nil, data); err != nil {
 		t.Fatalf("GroupMessageReceive returned error: %v", err)
 	}
 	send := waitOfficialQQPokeSend(t, spy)
@@ -232,15 +230,15 @@ func TestOfficialQQGroupNudgeRepliesWithPassiveMessage(t *testing.T) {
 
 func TestOfficialQQC2CNudgeRepliesWithPassiveMessage(t *testing.T) {
 	_, pa, spy := newOfficialQQNudgeTestEnv(t)
-	raw := officialQQC2CNudgeRawPayload(t, "d", officialQQC2CNudgeFixture())
 	data := &dto.WSC2CMessageData{
 		ID:          officialQQNudgeTestMessageID,
-		MessageType: officialQQMessageTypeNudge,
+		MessageType: dto.MessageTypeNudge,
+		Nudge:       officialQQC2CNudgeFixture(),
 		// 单聊回执即使带有命令文本，也只能触发戳一戳文案，不能进入普通消息执行器。
 		Content: ".r1d1",
 	}
 
-	if err := pa.C2CMessageReceiveFromEvent(&dto.WSPayload{RawMessage: raw}, data); err != nil {
+	if err := pa.C2CMessageReceiveFromEvent(nil, data); err != nil {
 		t.Fatalf("C2CMessageReceiveFromEvent returned error: %v", err)
 	}
 	send := waitOfficialQQPokeSend(t, spy)
@@ -277,49 +275,6 @@ func TestOfficialQQC2CNudgeRepliesWithPassiveMessage(t *testing.T) {
 	}
 }
 
-func TestParseOfficialQQGroupNudgeSupportsBothEnvelopes(t *testing.T) {
-	for _, wrapper := range []string{"d", "data"} {
-		t.Run(wrapper, func(t *testing.T) {
-			raw := officialQQNudgeRawPayload(t, wrapper, officialQQNudgeFixture())
-			nudge := parseOfficialQQGroupNudge(&dto.WSPayload{RawMessage: raw})
-			if nudge == nil || nudge.From == nil || nudge.To == nil {
-				t.Fatalf("parseOfficialQQGroupNudge(%s) = %#v, want parsed nudge", wrapper, nudge)
-			}
-			if nudge.From.MemberOpenID != officialQQNudgeTestMember || !nudge.To.IsYou || nudge.From.IsYou {
-				t.Fatalf("parsed nudge = %#v", nudge)
-			}
-		})
-	}
-	if nudge := parseOfficialQQGroupNudge(nil); nudge != nil {
-		t.Fatalf("nil event parsed as %#v", nudge)
-	}
-	if nudge := parseOfficialQQGroupNudge(&dto.WSPayload{RawMessage: []byte("{")}); nudge != nil {
-		t.Fatalf("invalid JSON parsed as %#v", nudge)
-	}
-}
-
-func TestParseOfficialQQC2CNudgeSupportsBothEnvelopes(t *testing.T) {
-	for _, wrapper := range []string{"d", "data"} {
-		t.Run(wrapper, func(t *testing.T) {
-			raw := officialQQC2CNudgeRawPayload(t, wrapper, officialQQC2CNudgeFixture())
-			nudge := parseOfficialQQC2CNudge(&dto.WSPayload{RawMessage: raw})
-			if nudge == nil || nudge.From == nil || nudge.To == nil {
-				t.Fatalf("parseOfficialQQC2CNudge(%s) = %#v, want parsed nudge", wrapper, nudge)
-			}
-			if nudge.From.UserOpenID != officialQQNudgeTestUser || nudge.From.Username != "小华" ||
-				nudge.To.UserOpenID != officialQQNudgeTestBot || nudge.Action != "戳一戳" {
-				t.Fatalf("parsed C2C nudge = %#v", nudge)
-			}
-		})
-	}
-	if nudge := parseOfficialQQC2CNudge(nil); nudge != nil {
-		t.Fatalf("nil event parsed as %#v", nudge)
-	}
-	if nudge := parseOfficialQQC2CNudge(&dto.WSPayload{RawMessage: []byte("{")}); nudge != nil {
-		t.Fatalf("invalid JSON parsed as %#v", nudge)
-	}
-}
-
 func TestBuildOfficialQQGroupPokeFiltersAndFallbackIdentity(t *testing.T) {
 	const botID = "OpenQQ:12345"
 	pa := &PlatformAdapterOfficialQQ{
@@ -331,12 +286,12 @@ func TestBuildOfficialQQGroupPokeFiltersAndFallbackIdentity(t *testing.T) {
 	data := &dto.WSGroupMessageData{
 		ID:          officialQQNudgeTestMessageID,
 		GroupOpenID: officialQQNudgeTestGroup,
-		MessageType: officialQQMessageTypeNudge,
+		MessageType: dto.MessageTypeNudge,
 	}
 
-	nudge := &officialQQGroupNudge{
-		From: &officialQQNudgeUser{ID: "FALLBACK_SENDER_ID", IsYou: false},
-		To:   &officialQQNudgeUser{IsYou: true},
+	nudge := &dto.MessageNudge{
+		From: &dto.NudgeUser{ID: "FALLBACK_SENDER_ID", IsYou: false},
+		To:   &dto.NudgeUser{IsYou: true},
 	}
 	msg, poke := pa.buildOfficialQQGroupPoke(data, nudge)
 	if msg == nil || poke == nil {
@@ -351,24 +306,24 @@ func TestBuildOfficialQQGroupPokeFiltersAndFallbackIdentity(t *testing.T) {
 		t.Fatalf("poke pseudo message = %#v", msg)
 	}
 
-	cases := map[string]func(*dto.WSGroupMessageData, *officialQQGroupNudge){
-		"missing from":         func(_ *dto.WSGroupMessageData, n *officialQQGroupNudge) { n.From = nil },
-		"missing to":           func(_ *dto.WSGroupMessageData, n *officialQQGroupNudge) { n.To = nil },
-		"bot is sender":        func(_ *dto.WSGroupMessageData, n *officialQQGroupNudge) { n.From.IsYou = true },
-		"bot is not recipient": func(_ *dto.WSGroupMessageData, n *officialQQGroupNudge) { n.To.IsYou = false },
-		"no sender identity": func(_ *dto.WSGroupMessageData, n *officialQQGroupNudge) {
+	cases := map[string]func(*dto.WSGroupMessageData, *dto.MessageNudge){
+		"missing from":         func(_ *dto.WSGroupMessageData, n *dto.MessageNudge) { n.From = nil },
+		"missing to":           func(_ *dto.WSGroupMessageData, n *dto.MessageNudge) { n.To = nil },
+		"bot is sender":        func(_ *dto.WSGroupMessageData, n *dto.MessageNudge) { n.From.IsYou = true },
+		"bot is not recipient": func(_ *dto.WSGroupMessageData, n *dto.MessageNudge) { n.To.IsYou = false },
+		"no sender identity": func(_ *dto.WSGroupMessageData, n *dto.MessageNudge) {
 			n.From.ID = ""
 			n.From.MemberOpenID = ""
 		},
-		"empty group open id": func(data *dto.WSGroupMessageData, _ *officialQQGroupNudge) { data.GroupOpenID = "" },
+		"empty group open id": func(data *dto.WSGroupMessageData, _ *dto.MessageNudge) { data.GroupOpenID = "" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			caseData := *data
 			caseData.GroupOpenID = officialQQNudgeTestGroup
-			caseNudge := &officialQQGroupNudge{
-				From: &officialQQNudgeUser{ID: "SENDER_ID", IsYou: false},
-				To:   &officialQQNudgeUser{IsYou: true},
+			caseNudge := &dto.MessageNudge{
+				From: &dto.NudgeUser{ID: "SENDER_ID", IsYou: false},
+				To:   &dto.NudgeUser{IsYou: true},
 			}
 			mutate(&caseData, caseNudge)
 			if msg, poke := pa.buildOfficialQQGroupPoke(&caseData, caseNudge); msg != nil || poke != nil {
@@ -388,12 +343,12 @@ func TestBuildOfficialQQC2CPokeFiltersAndFallbackIdentity(t *testing.T) {
 	}
 	data := &dto.WSC2CMessageData{
 		ID:          officialQQNudgeTestMessageID,
-		MessageType: officialQQMessageTypeNudge,
+		MessageType: dto.MessageTypeNudge,
 	}
 
-	nudge := &officialQQC2CNudge{
-		From: &officialQQNudgeUser{ID: "FALLBACK_SENDER_ID", Username: "小华"},
-		To:   &officialQQNudgeUser{UserOpenID: officialQQNudgeTestBot},
+	nudge := &dto.MessageNudge{
+		From: &dto.NudgeUser{ID: "FALLBACK_SENDER_ID", Username: "小华"},
+		To:   &dto.NudgeUser{UserOpenID: officialQQNudgeTestBot},
 	}
 	msg, poke := pa.buildOfficialQQC2CPoke(data, nudge)
 	if msg == nil || poke == nil {
@@ -407,31 +362,31 @@ func TestBuildOfficialQQC2CPokeFiltersAndFallbackIdentity(t *testing.T) {
 		t.Fatalf("C2C poke event = %#v", poke)
 	}
 
-	cases := map[string]func(*dto.WSC2CMessageData, *officialQQC2CNudge){
-		"missing from": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+	cases := map[string]func(*dto.WSC2CMessageData, *dto.MessageNudge){
+		"missing from": func(_ *dto.WSC2CMessageData, n *dto.MessageNudge) {
 			n.From = nil
 		},
-		"missing to": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+		"missing to": func(_ *dto.WSC2CMessageData, n *dto.MessageNudge) {
 			n.To = nil
 		},
-		"no sender identity": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+		"no sender identity": func(_ *dto.WSC2CMessageData, n *dto.MessageNudge) {
 			n.From.ID = ""
 			n.From.UserOpenID = ""
 		},
-		"no recipient identity": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+		"no recipient identity": func(_ *dto.WSC2CMessageData, n *dto.MessageNudge) {
 			n.To.ID = ""
 			n.To.UserOpenID = ""
 		},
-		"self poke": func(_ *dto.WSC2CMessageData, n *officialQQC2CNudge) {
+		"self poke": func(_ *dto.WSC2CMessageData, n *dto.MessageNudge) {
 			n.To.UserOpenID = n.From.UserOpenID
 		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			caseData := *data
-			caseNudge := &officialQQC2CNudge{
-				From: &officialQQNudgeUser{UserOpenID: officialQQNudgeTestUser, Username: "小华"},
-				To:   &officialQQNudgeUser{UserOpenID: officialQQNudgeTestBot},
+			caseNudge := &dto.MessageNudge{
+				From: &dto.NudgeUser{UserOpenID: officialQQNudgeTestUser, Username: "小华"},
+				To:   &dto.NudgeUser{UserOpenID: officialQQNudgeTestBot},
 			}
 			mutate(&caseData, caseNudge)
 			if msg, poke := pa.buildOfficialQQC2CPoke(&caseData, caseNudge); msg != nil || poke != nil {
@@ -441,29 +396,12 @@ func TestBuildOfficialQQC2CPokeFiltersAndFallbackIdentity(t *testing.T) {
 	}
 
 	pa.botID = "BOT_SENDER_OPENID"
-	botSenderNudge := &officialQQC2CNudge{
-		From: &officialQQNudgeUser{UserOpenID: pa.botID},
-		To:   &officialQQNudgeUser{UserOpenID: officialQQNudgeTestBot},
+	botSenderNudge := &dto.MessageNudge{
+		From: &dto.NudgeUser{UserOpenID: pa.botID},
+		To:   &dto.NudgeUser{UserOpenID: officialQQNudgeTestBot},
 	}
 	if msg, poke := pa.buildOfficialQQC2CPoke(data, botSenderNudge); msg != nil || poke != nil {
 		t.Fatalf("expected filtered C2C poke from known bot, got msg=%#v poke=%#v", msg, poke)
-	}
-}
-
-func TestOfficialQQGroupNudgeEnvelopeDataAlsoTriggersReply(t *testing.T) {
-	_, pa, spy := newOfficialQQNudgeTestEnv(t)
-	raw := officialQQNudgeRawPayload(t, "data", officialQQNudgeFixture())
-	data := &dto.WSGroupMessageData{
-		ID:          officialQQNudgeTestMessageID,
-		GroupOpenID: officialQQNudgeTestGroup,
-		MessageType: officialQQMessageTypeNudge,
-	}
-	if err := pa.GroupMessageReceive(&dto.WSPayload{RawMessage: raw}, data); err != nil {
-		t.Fatalf("GroupMessageReceive returned error: %v", err)
-	}
-	send := waitOfficialQQPokeSend(t, spy)
-	if !strings.Contains(send.text, "咕踊了一下") || send.messageID != officialQQNudgeTestMessageID {
-		t.Fatalf("unexpected poke reply: %#v", send)
 	}
 }
 
@@ -480,15 +418,15 @@ func TestOfficialQQNudgeWaitsForOnPokeBeforeReturning(t *testing.T) {
 			<-releaseOnPoke
 		},
 	})
-	raw := officialQQC2CNudgeRawPayload(t, "d", officialQQC2CNudgeFixture())
 	data := &dto.WSC2CMessageData{
 		ID:          officialQQNudgeTestMessageID,
-		MessageType: officialQQMessageTypeNudge,
+		MessageType: dto.MessageTypeNudge,
+		Nudge:       officialQQC2CNudgeFixture(),
 	}
 
 	done := make(chan error, 1)
 	go func() {
-		done <- pa.C2CMessageReceiveFromEvent(&dto.WSPayload{RawMessage: raw}, data)
+		done <- pa.C2CMessageReceiveFromEvent(nil, data)
 	}()
 	select {
 	case <-onPokeStarted:
