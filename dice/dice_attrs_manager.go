@@ -40,7 +40,17 @@ func (am *AttrsManager) LoadByCtx(ctx *MsgContext) (*AttributesItem, error) {
 	return am.Load(ctx.Group.GroupID, ctx.Player.UserID)
 }
 
+func (am *AttrsManager) requireReadDB() error {
+	if am.db == nil || am.db.GetDataDB(constant.READ) == nil {
+		return errors.New("数据库尚未初始化")
+	}
+	return nil
+}
+
 func (am *AttrsManager) Load(groupId string, userId string) (*AttributesItem, error) {
+	if err := am.requireReadDB(); err != nil {
+		return nil, err
+	}
 	userId = am.UIDConvert(userId)
 
 	// 组装当前群-用户的id
@@ -123,46 +133,52 @@ func (am *AttrsManager) LoadById(id string) (*AttributesItem, error) {
 		return i, nil
 	}
 
+	if err := am.requireReadDB(); err != nil {
+		return nil, err
+	}
+
 	// 2. 从新数据库加载
 	data, err := service.AttrsGetById(am.db, id)
-	if err == nil {
-		if data.IsDataExists() {
-			var v *ds.VMValue
-			v, err = ds.VMValueFromJSON(data.Data)
-			if err != nil {
-				return nil, err
-			}
-			if dd, ok := v.ReadDictData(); ok {
-				if dd.Dict == nil {
-					dd.Dict = &ds.ValueMap{}
-				}
-				i = &AttributesItem{
-					ID:           id,
-					valueMap:     dd.Dict,
-					Name:         data.Name,
-					SheetType:    data.SheetType,
-					LastUsedTime: time.Now().Unix(),
-					IsSaved:      true,
-				}
-				am.m.Store(id, i)
-				return i, nil
-			} else {
-				return nil, errors.New("角色数据类型不正确")
-			}
-		}
+	if err != nil {
+		return nil, err
 	}
-	// 之前 else 是读不出时返回报错
-	// return nil, err
-	// 改为创建新数据集。因为遇到一个特别案例：因为clr前会读取当前角色数据，因为读不出来所以无法st clr
-	// 从而永久卡死
+	if data != nil && data.IsDataExists() {
+		var v *ds.VMValue
+		v, err = ds.VMValueFromJSON(data.Data)
+		if err != nil {
+			return nil, err
+		}
+		if dd, ok := v.ReadDictData(); ok {
+			if dd.Dict == nil {
+				dd.Dict = &ds.ValueMap{}
+			}
+			i = &AttributesItem{
+				ID:           id,
+				valueMap:     dd.Dict,
+				Name:         data.Name,
+				SheetType:    data.SheetType,
+				LastUsedTime: time.Now().Unix(),
+				IsSaved:      true,
+			}
+			am.m.Store(id, i)
+			return i, nil
+		}
+		return nil, errors.New("角色数据类型不正确")
+	}
 
-	// 3. 创建一个新的
-	// 注: 缺 created_at、updated_at、sheet_type、owner_id、is_hidden、nickname等各项
-	// 可能需要ctx了
+	// 3. 数据库查询成功但不存在有效属性数据，创建新数据集。
+	// 若行已存在仅 data 为空，保留既有 Name / SheetType，避免静默清空角色元信息。
 	now := time.Now().Unix()
+	var name, sheetType string
+	if data != nil && data.Id != "" {
+		name = data.Name
+		sheetType = data.SheetType
+	}
 	i = &AttributesItem{
 		ID:               id,
 		valueMap:         &ds.ValueMap{},
+		Name:             name,
+		SheetType:        sheetType,
 		LastModifiedTime: now,
 		LastUsedTime:     now,
 		IsSaved:          false,

@@ -2,6 +2,7 @@ package dice
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -173,7 +174,10 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 
 		if isAbilityScores(key) {
 			// 如果为主要属性，同时读取豁免值
-			attrs, _ := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+			attrs, loadErr := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+			if loadErr != nil || attrs == nil {
+				return ""
+			}
 			stpKey := stpFormat(key)
 			// 注: 如果这里改成 eval，是不是即使原始值为computed也可以？
 			if v, exists := attrs.LoadX(stpKey); exists && (v.TypeId == ds.VMTypeInt || v.TypeId == ds.VMTypeFloat) {
@@ -606,7 +610,11 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 			if tmpl2, _ := ctx.Dice.GameSystemMap.Load("dnd5e"); tmpl2 != nil {
 				tmpl = tmpl2
 			}
-			attrs, _ := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+			attrs, loadErr := ctx.Dice.AttrsManager.LoadByCtx(ctx)
+			if loadErr != nil || attrs == nil {
+				ReplyToSender(ctx, msg, "读取角色卡数据失败，请稍后重试")
+				return &CmdExecuteResult{Matched: true, Solved: true}
+			}
 
 			switch val {
 			case "export":
@@ -883,7 +891,11 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 				}
 
 			case "clr":
-				attrs, _ := mctx.Dice.AttrsManager.LoadByCtx(mctx)
+				attrs, loadErr := mctx.Dice.AttrsManager.LoadByCtx(mctx)
+				if loadErr != nil || attrs == nil {
+					ReplyToSender(mctx, msg, "读取角色卡数据失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				for i := 1; i < 10; i++ {
 					attrs.Delete(fmt.Sprintf("$法术位_%d", i))
 					attrs.Delete(fmt.Sprintf("$法术位上限_%d", i))
@@ -1420,7 +1432,11 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 			}
 
 			if solved {
-				riList := (RIList{}).LoadByCurGroup(ctx)
+				riList, loadErr := (RIList{}).loadByCurGroup(ctx)
+				if loadErr != nil {
+					ReplyToSender(ctx, msg, "读取先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 
 				var textOut strings.Builder
 				textOut.WriteString(DiceFormatTmpl(mctx, "DND:先攻_设置_前缀"))
@@ -1450,7 +1466,10 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 				}
 
 				sort.Sort(riList)
-				riList.SaveToGroup(ctx)
+				if saveErr := riList.saveToGroup(ctx); saveErr != nil {
+					ReplyToSender(ctx, msg, "保存先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				ReplyToSender(ctx, msg, textOut.String())
 			} else {
 				ReplyToSender(ctx, msg, DiceFormatTmpl(mctx, "DND:先攻_设置_格式错误"))
@@ -1482,9 +1501,13 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 			n := cmdArgs.GetArgN(1)
 			switch n {
 			case "", "list":
+				riList, loadErr := (RIList{}).loadByCurGroup(ctx)
+				if loadErr != nil {
+					ReplyToSender(ctx, msg, "读取先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				var textOut strings.Builder
 				textOut.WriteString(DiceFormatTmpl(ctx, "DND:先攻_查看_前缀"))
-				riList := (RIList{}).LoadByCurGroup(ctx)
 
 				round, _ := VarGetValueInt64(ctx, "$g回合数")
 
@@ -1504,7 +1527,11 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 
 				ReplyToSender(ctx, msg, textOut.String())
 			case "ed", "end":
-				lst := (RIList{}).LoadByCurGroup(ctx)
+				lst, loadErr := (RIList{}).loadByCurGroup(ctx)
+				if loadErr != nil {
+					ReplyToSender(ctx, msg, "读取先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				round, _ := VarGetValueInt64(ctx, "$g回合数")
 				if len(lst) == 0 {
 					ReplyToSender(ctx, msg, "先攻列表为空")
@@ -1515,10 +1542,10 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 				setInitNextRoundVars(ctx, lst, round)
 				ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "DND:先攻_下一回合"))
 			case "del", "rm":
-				tryDeleteMembersInInitList := func(deleteNames []string, riList RIList) (newList RIList, textOut strings.Builder, ok bool) {
+				tryDeleteMembersInInitList := func(deleteNames []string, riList RIList) (newList RIList, textOut strings.Builder, ok bool, saveErr error) {
 					if len(riList) == 0 {
 						textOut.WriteString("- 没有找到任何单位[先攻列表为空]\n")
-						return riList, textOut, false
+						return riList, textOut, false, nil
 					}
 					round, _ := VarGetValueInt64(ctx, "$g回合数")
 					round %= int64(len(riList))
@@ -1553,10 +1580,12 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 
 					if delCounter == 0 {
 						textOut.WriteString("- 没有找到任何单位\n")
-						return newList, textOut, false
+						return newList, textOut, false, nil
 					}
 
-					newList.SaveToGroup(ctx)
+					if err := newList.saveToGroup(ctx); err != nil {
+						return newList, textOut, false, err
+					}
 					if currentDeleted {
 						if len(newList) == 0 {
 							VarSetValueInt64(ctx, "$g当前回合先攻值", NULL_INIT_VAL)
@@ -1569,14 +1598,26 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 							textOut.WriteString(DiceFormatTmpl(ctx, "DND:先攻_下一回合"))
 						}
 					}
-					return newList, textOut, true
+					return newList, textOut, true, nil
 				}
 
 				nameWithSpace, _ := cmdArgs.EatPrefixWith("del", "rm")
-				riList := (RIList{}).LoadByCurGroup(ctx)
-				_, textOut, ok := tryDeleteMembersInInitList([]string{nameWithSpace}, riList)
+				riList, loadErr := (RIList{}).loadByCurGroup(ctx)
+				if loadErr != nil {
+					ReplyToSender(ctx, msg, "读取先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
+				_, textOut, ok, saveErr := tryDeleteMembersInInitList([]string{nameWithSpace}, riList)
+				if saveErr != nil {
+					ReplyToSender(ctx, msg, "保存先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				if !ok {
-					_, textOut, _ = tryDeleteMembersInInitList(cmdArgs.Args[1:], riList)
+					_, textOut, _, saveErr = tryDeleteMembersInInitList(cmdArgs.Args[1:], riList)
+					if saveErr != nil {
+						ReplyToSender(ctx, msg, "保存先攻列表失败，请稍后重试")
+						return CmdExecuteResult{Matched: true, Solved: true}
+					}
 				}
 				textToSend := DiceFormatTmpl(ctx, "DND:先攻_移除_前缀") + textOut.String()
 
@@ -1598,7 +1639,11 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 					return CmdExecuteResult{Matched: true, Solved: true}
 				}
 
-				riList := (RIList{}).LoadByCurGroup(ctx)
+				riList, loadErr := (RIList{}).loadByCurGroup(ctx)
+				if loadErr != nil {
+					ReplyToSender(ctx, msg, "读取先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				added := false
 				for _, i := range riList {
 					if i.name == name {
@@ -1628,10 +1673,16 @@ func RegisterBuiltinExtDnd5e(self *Dice) {
 				VarSetValue(ctx, "$t点数", &r.VMValue)
 				textOut := DiceFormatTmpl(ctx, "DND:先攻_设置_指定单位")
 
-				riList.SaveToGroup(ctx)
+				if saveErr := riList.saveToGroup(ctx); saveErr != nil {
+					ReplyToSender(ctx, msg, "保存先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				ReplyToSender(ctx, msg, textOut)
 			case "clr", "clear":
-				(RIList{}).SaveToGroup(ctx)
+				if saveErr := (RIList{}).saveToGroup(ctx); saveErr != nil {
+					ReplyToSender(ctx, msg, "保存先攻列表失败，请稍后重试")
+					return CmdExecuteResult{Matched: true, Solved: true}
+				}
 				VarSetValueInt64(ctx, "$g当前回合先攻值", NULL_INIT_VAL)
 				ReplyToSender(ctx, msg, DiceFormatTmpl(ctx, "DND:先攻_清除列表"))
 				VarSetValueInt64(ctx, "$g回合数", 0)
@@ -1692,16 +1743,30 @@ var dndRiLock sync.Mutex
 
 // LoadByCurGroup 从群信息中加载
 func (lst RIList) LoadByCurGroup(ctx *MsgContext) RIList {
+	ret, _ := lst.loadByCurGroup(ctx)
+	return ret
+}
+
+func (lst RIList) loadByCurGroup(ctx *MsgContext) (RIList, error) {
 	am := ctx.Dice.AttrsManager
-	attrs, _ := am.LoadById(ctx.Group.GroupID)
+	attrs, err := am.LoadById(ctx.Group.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	if attrs == nil {
+		return nil, errors.New("未获取到群属性数据")
+	}
 
 	dndRiLock.Lock()
-	riList := attrs.Load("riList")
-	if riList == nil || riList.TypeId != ds.VMTypeArray {
-		riList = ds.NewArrayVal()
-		attrs.Store("riList", riList)
-	}
-	dndRiLock.Unlock()
+	riList := func() *ds.VMValue {
+		defer dndRiLock.Unlock()
+		val := attrs.Load("riList")
+		if val == nil || val.TypeId != ds.VMTypeArray {
+			val = ds.NewArrayVal()
+			attrs.Store("riList", val)
+		}
+		return val
+	}()
 
 	ret := RIList{}
 	for _, i := range riList.MustReadArray().List {
@@ -1722,8 +1787,8 @@ func (lst RIList) LoadByCurGroup(ctx *MsgContext) RIList {
 			if !ok {
 				return 0
 			}
-			ret, _ := v.ReadInt()
-			return ret
+			val, _ := v.ReadInt()
+			return val
 		}
 
 		ret = append(ret, &RIListItem{
@@ -1734,13 +1799,23 @@ func (lst RIList) LoadByCurGroup(ctx *MsgContext) RIList {
 		})
 	}
 
-	return ret
+	return ret, nil
 }
 
 // SaveToGroup 写入群信息中
 func (lst RIList) SaveToGroup(ctx *MsgContext) {
+	_ = lst.saveToGroup(ctx)
+}
+
+func (lst RIList) saveToGroup(ctx *MsgContext) error {
 	am := ctx.Dice.AttrsManager
-	attrs, _ := am.LoadById(ctx.Group.GroupID)
+	attrs, err := am.LoadById(ctx.Group.GroupID)
+	if err != nil {
+		return err
+	}
+	if attrs == nil {
+		return errors.New("未获取到群属性数据")
+	}
 	riList := ds.NewArrayVal()
 
 	ad := riList.MustReadArray()
@@ -1755,8 +1830,9 @@ func (lst RIList) SaveToGroup(ctx *MsgContext) {
 	}
 
 	dndRiLock.Lock()
+	defer dndRiLock.Unlock()
 	attrs.Store("riList", riList)
-	dndRiLock.Unlock()
+	return nil
 }
 
 func (lst RIList) GetExists(name string) *RIListItem {
