@@ -7,8 +7,8 @@ github.com/Acconut/go-httptest-recorder v1.0.0/go.mod h1:CwQyhTH1kq/gLyWiRieo7c0
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
 github.com/DATA-DOG/go-sqlmock v1.5.2 h1:OcvFkGmslmlZibjAjaHm3L//6LiuBgolP7OputlJIzU=
 github.com/DATA-DOG/go-sqlmock v1.5.2/go.mod h1:88MAG/4G7SMwSE3CeA0ZKzrT5CiOU3OJ+JlNzwDqpNU=
-github.com/GUERdugujian/botgo v0.0.0-20261230162703-ccb965c38010 h1:lDg4IA+r52gUOkIZHaGHqPJ2dDs6zilpShl+aLwwp4w=
-github.com/GUERdugujian/botgo v0.0.0-20261230162703-ccb965c38010/go.mod h1:tqZjFBT70IYLDErU41aaHbqqlLIy2qalnhopT2wUk+o=
+github.com/GUERdugujian/botgo v0.0.0-20261231145919-b5f6ab20cd4d h1:utEfjF8s5HqbkfuFCH2cCQUjx8rXk2Nk0dcp4gOTrSY=
+github.com/GUERdugujian/botgo v0.0.0-20261231145919-b5f6ab20cd4d/go.mod h1:tqZjFBT70IYLDErU41aaHbqqlLIy2qalnhopT2wUk+o=
 github.com/HugoSmits86/nativewebp v1.3.0 h1:n1egtEzSV4KwFtealr7dzdYq1wI/uj/bOQ/QcTcIyVE=
 github.com/HugoSmits86/nativewebp v1.3.0/go.mod h1:YNQuWenlVmSUUASVNhTDwf4d7FwYQGbGhklC8p72Vr8=
 github.com/Masterminds/semver/v3 v3.5.0 h1:kQceYJfbupGfZOKZQg0kou0DgAKhzDg2NZPAwZ/2OOE=
