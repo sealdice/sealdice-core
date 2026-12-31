@@ -72,7 +72,7 @@ require (
 	github.com/sahilm/fuzzy v0.1.1
 	github.com/samber/lo v1.52.0
 	github.com/schollz/progressbar/v3 v3.19.1
-	github.com/sealdice/botgo v0.0.0-20261021133756-7994a476e417
+	github.com/sealdice/botgo v0.0.0-20261231154137-4e1040c249de
 	github.com/sealdice/dicescript v0.0.0-20260729052003-c4c99fe00cb6
 	github.com/sixafter/aes-ctr-drbg v1.16.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
