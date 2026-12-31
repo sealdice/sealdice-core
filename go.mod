@@ -72,7 +72,7 @@ require (
 	github.com/sahilm/fuzzy v0.1.1
 	github.com/samber/lo v1.52.0
 	github.com/schollz/progressbar/v3 v3.19.1
-	github.com/sealdice/botgo v0.0.0-20261231145919-b5f6ab20cd4d
+	github.com/sealdice/botgo v0.0.0-20261231154137-4e1040c249de
 	github.com/sealdice/dicescript v0.0.0-20260729052003-c4c99fe00cb6
 	github.com/sixafter/aes-ctr-drbg v1.16.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
@@ -231,7 +231,6 @@ require (
 )
 
 replace (
-	github.com/sealdice/botgo => github.com/GUERdugujian/botgo v0.0.0-20261231145919-b5f6ab20cd4d
 	github.com/Szzrain/dodo-open-go v0.2.7 => github.com/sealdice/dodo-open-go v0.2.8
 	// Try to fix sqlite in cgofree
 	// github.com/glebarez/sqlite v1.11.0 => github.com/PaienNate/sqlite v0.0.0-20241102151933-067d82f14685
