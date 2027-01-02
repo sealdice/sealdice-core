@@ -76,8 +76,10 @@ it('表情图片过滤仅移除完整的官方 QQ 表情标签，保留相邻的
   expect(normalizeStoryPainterPlainMessage(item, [], options)).toBe(item.message);
 
   options.imageHide = true;
+  const preview = renderPreviewHtml(item, [], options, '#db2777');
+  expect(preview).not.toContain('faceType=');
+  expect(preview).toContain('打开&lt;门&gt;，进入。');
   expect(normalizeStoryPainterPlainMessage(item, [], options)).toBe('打开<门>，进入。');
-  expect(renderPreviewHtml(item, [], options, '#db2777')).toContain('打开&lt;门&gt;，进入。');
 
   const partial = '<faceType=6,未完的台词>';
   expect(normalizeStoryPainterPlainMessage({ ...item, message: partial + face }, [], options)).toBe(
