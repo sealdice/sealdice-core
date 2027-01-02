@@ -20,6 +20,11 @@ export function formatStoryPainterImages(
   let msg = message;
   if (options.imageHide) {
     msg = msg.replace(/\[CQ:(image|face)(,summary=\[动画表情\])?,[^\]]+\]/g, '');
+    // 官方 QQ 的表情标签在这里已经过 HTML 转义，大表情的 faceId 可以为空。
+    msg = msg.replace(
+      /&lt;faceType=\d+,faceId=&quot;\d*&quot;,ext=&quot;[A-Za-z0-9+/=]*&quot;&gt;/g,
+      ''
+    );
   } else if (htmlText) {
     msg = msg.replace(
       /\[CQ:image(,summary=\[动画表情\])?,[^\]]+?file_unique=([a-zA-Z0-9]{32})\]/g,
