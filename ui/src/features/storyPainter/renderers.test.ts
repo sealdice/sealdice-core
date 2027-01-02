@@ -1,5 +1,10 @@
 import { defaultStoryPainterOptions, type StoryPainterLogItem } from './types';
-import { renderForumText, renderTrgText } from './renderers';
+import {
+  normalizeStoryPainterPlainMessage,
+  renderForumText,
+  renderPreviewHtml,
+  renderTrgText,
+} from './renderers';
 import { expect, it } from 'vitest';
 
 it('论坛代码保留换行与纯文本，回声工坊输出掷骰指令', () => {
@@ -52,4 +57,32 @@ it('论坛代码保留换行与纯文本，回声工坊输出掷骰指令', () =
 
   expect(trg).toContain('# [Alice]:roll');
   expect(trg).toContain('\n<dice>:(Alice的D100,100,NA,30)');
+});
+
+it('表情图片过滤仅移除完整的官方 QQ 表情标签，保留相邻的台词', () => {
+  const options = defaultStoryPainterOptions();
+  const face = '<faceType=6,faceId="0",ext="eyJ0ZXh0IjoiIn0=">';
+  const largeFace = '<faceType=4,faceId="",ext="+/8=">';
+  const item: StoryPainterLogItem = {
+    id: 1,
+    nickname: 'Alice',
+    IMUserId: '1001',
+    time: 10,
+    message: '打开' + face + largeFace + '<门>，进入。',
+    isDice: false,
+    commandId: 0,
+  };
+
+  expect(normalizeStoryPainterPlainMessage(item, [], options)).toBe(item.message);
+
+  options.imageHide = true;
+  const preview = renderPreviewHtml(item, [], options, '#db2777');
+  expect(preview).not.toContain('faceType=');
+  expect(preview).toContain('打开&lt;门&gt;，进入。');
+  expect(normalizeStoryPainterPlainMessage(item, [], options)).toBe('打开<门>，进入。');
+
+  const partial = '<faceType=6,未完的台词>';
+  expect(normalizeStoryPainterPlainMessage({ ...item, message: partial + face }, [], options)).toBe(
+    partial
+  );
 });
